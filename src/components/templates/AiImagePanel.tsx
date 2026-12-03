@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import axios from "axios";
 import { backend } from "@/lib/axios";
-import { ImagePlus, Loader2, Maximize2, Sparkles, Upload, Wand2, X } from "lucide-react";
+import { ImagePlus, Loader2, Maximize2, Sparkles, Stamp, Upload, Wand2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
@@ -17,7 +17,8 @@ import {
     SelectValue,
 } from "@/components/ui/select";
 import { apiErrorMessage } from "@/contexts/AuthContext";
-import type { UploadedFile } from "@/lib/files";
+import { uploadFile, type UploadedFile } from "@/lib/files";
+import { composeLogo, extractPalette, LOGO_POSITIONS, LOGO_SIZES, type LogoPosition, type LogoSize } from "@/lib/image-compose";
 import { cn } from "@/lib/utils";
 
 type Mode = "generate" | "edit";
@@ -30,6 +31,36 @@ const SIZES = [
 ];
 
 const EDITABLE = ["image/png", "image/jpeg", "image/webp"];
+const LOGO_TYPES = ["image/png", "image/jpeg", "image/webp", "image/svg+xml"];
+const POSITION_LABELS: Record<LogoPosition, string> = {
+    "top-left": "Top left",
+    "top-center": "Top centre",
+    "top-right": "Top right",
+    "middle-left": "Middle left",
+    center: "Centre",
+    "middle-right": "Middle right",
+    "bottom-left": "Bottom left",
+    "bottom-center": "Bottom centre",
+    "bottom-right": "Bottom right",
+};
+
+/**
+ * Places the logo over the live preview with the same spot and size rules as
+ * composeLogo, so what the user sees is close to the final image.
+ */
+function logoOverlayStyle(position: LogoPosition, size: LogoSize): CSSProperties {
+    const [v, h] = position === "center" ? ["middle", "center"] : position.split("-");
+    const share = LOGO_SIZES[size];
+    return {
+        width: `${share * 100}%`,
+        maxHeight: `${share * 1.4 * 100}%`,
+        left: h === "left" ? "4%" : h === "center" ? "50%" : undefined,
+        right: h === "right" ? "4%" : undefined,
+        top: v === "top" ? "4%" : v === "middle" ? "50%" : undefined,
+        bottom: v === "bottom" ? "4%" : undefined,
+        transform: `translate(${h === "center" ? "-50%" : "0"}, ${v === "middle" ? "-50%" : "0"})`,
+    };
+}
 
 interface AiImagePanelProps {
     /** Called with the stored image once the user chooses to use it. */
@@ -53,7 +84,121 @@ export function AiImagePanel({ onInsert }: AiImagePanelProps) {
     const [error, setError] = useState<string | null>(null);
     const [result, setResult] = useState<UploadedFile | null>(null);
     const [previewOpen, setPreviewOpen] = useState(false);
+    const [insertedKey, setInsertedKey] = useState<string | null>(null);
+    const [inserting, setInserting] = useState(false);
     const fileRef = useRef<HTMLInputElement>(null);
+
+    // Optional logo, placed on the generated image in the browser (exact, no extra OpenAI call).
+    const [logo, setLogo] = useState<{ file: File; url: string } | null>(null);
+    const [logoPos, setLogoPos] = useState<LogoPosition>("bottom-right");
+    const [logoSize, setLogoSize] = useState<LogoSize>("md");
+    const [composed, setComposed] = useState<{ key: string; url: string; blob: Blob } | null>(null);
+    const logoRef = useRef<HTMLInputElement>(null);
+    const [matchLogo, setMatchLogo] = useState(true);
+    const [paletteFor, setPaletteFor] = useState<{ url: string; colors: string[] } | null>(null);
+    const palette = logo && paletteFor?.url === logo.url ? paletteFor.colors : [];
+
+    // Read the logo's main colours once per logo.
+    useEffect(() => {
+        if (!logo) return;
+        let cancelled = false;
+        extractPalette(logo.url)
+            .then((colors) => {
+                if (!cancelled) setPaletteFor({ url: logo.url, colors });
+            })
+            .catch(() => {
+                if (!cancelled) setPaletteFor({ url: logo.url, colors: [] });
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [logo]);
+
+    /**
+     * The prompt sent to OpenAI. With a logo and "match" on, it adds the logo's
+     * colours as the brand palette and asks for a clear spot where the logo goes.
+     */
+    const buildPrompt = () => {
+        const base = prompt.trim();
+        if (!logo || !matchLogo) return base;
+        const where = POSITION_LABELS[logoPos].toLowerCase();
+        const colours = palette.length ? ` Use a colour palette based on these brand colours: ${palette.join(", ")}.` : "";
+        const guide =
+            `\n\nBrand style:${colours} Match the look and mood of a brand with this palette.` +
+            ` Keep the ${where} area of the image calm, plain and uncluttered so a logo can be placed there;` +
+            ` do not draw any logo, watermark or text in that area.`;
+        return (base.slice(0, 4000 - guide.length) + guide).trim();
+    };
+
+    // What is shown and inserted: the generated image, plus the logo when one is set.
+    const currentKey = result ? (logo ? `${result.id}|${logo.url}|${logoPos}|${logoSize}` : result.id) : null;
+    const composedReady = !!logo && composed?.key === currentKey;
+    const shownUrl = result ? (logo ? (composedReady ? composed!.url : null) : result.url) : null;
+
+    useEffect(() => {
+        if (!result || !logo) return;
+        const key = `${result.id}|${logo.url}|${logoPos}|${logoSize}`;
+        let cancelled = false;
+        composeLogo(result.url, logo.url, logoPos, logoSize)
+            .then((blob) => {
+                if (cancelled) return;
+                const url = URL.createObjectURL(blob);
+                setComposed((prev) => {
+                    if (prev) URL.revokeObjectURL(prev.url);
+                    return { key, url, blob };
+                });
+            })
+            .catch((err) => {
+                if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [result, logo, logoPos, logoSize]);
+
+    const chooseLogo = (file: File | undefined) => {
+        if (!file) return;
+        if (!LOGO_TYPES.includes(file.type)) {
+            setError("Choose a PNG, JPEG, WebP or SVG logo.");
+            return;
+        }
+        if (file.size > 5 * 1024 * 1024) {
+            setError("The logo must be under 5 MB.");
+            return;
+        }
+        setError(null);
+        setLogo((prev) => {
+            if (prev) URL.revokeObjectURL(prev.url);
+            return { file, url: URL.createObjectURL(file) };
+        });
+    };
+    const removeLogo = () => {
+        setLogo((prev) => {
+            if (prev) URL.revokeObjectURL(prev.url);
+            return null;
+        });
+    };
+
+    const insert = async () => {
+        if (!result || !currentKey) return;
+        if (!logo) {
+            onInsert(result);
+            setInsertedKey(currentKey);
+            return;
+        }
+        if (!composedReady) return;
+        setInserting(true);
+        try {
+            const name = result.filename.replace(/\.[a-z0-9]+$/i, "") + "-logo.jpg";
+            const uploaded = await uploadFile(composed!.blob, name);
+            onInsert(uploaded);
+            setInsertedKey(currentKey);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setInserting(false);
+        }
+    };
 
     // Only ask the server once the user opts in.
     useEffect(() => {
@@ -99,14 +244,14 @@ export function AiImagePanel({ onInsert }: AiImagePanelProps) {
         try {
             if (mode === "generate") {
                 const res = await backend.post<UploadedFile>("/api/ai/images/generate", {
-                    prompt: prompt.trim(),
+                    prompt: buildPrompt(),
                     size,
                 });
                 setResult(res.data);
             } else {
                 const form = new FormData();
                 form.append("image", source!, source!.name);
-                form.append("prompt", prompt.trim());
+                form.append("prompt", buildPrompt());
                 form.append("size", size);
                 const res = await backend.post<UploadedFile>("/api/ai/images/edit", form);
                 setResult(res.data);
@@ -223,6 +368,126 @@ export function AiImagePanel({ onInsert }: AiImagePanelProps) {
                                 {busy && <span className="text-[11px] text-muted-foreground">This can take up to a minute.</span>}
                             </div>
                             {error && <p className="text-xs text-destructive">{error}</p>}
+
+                            {/* Logo: added on top of the generated image */}
+                            <div className="rounded-md border border-border bg-background/60 p-2.5 space-y-2">
+                                <div className="flex items-center gap-2">
+                                    <Stamp className="w-3.5 h-3.5 text-muted-foreground" />
+                                    <span className="text-xs font-semibold">Logo</span>
+                                    <span className="text-[11px] text-muted-foreground">· optional, placed on the image</span>
+                                </div>
+                                {!logo ? (
+                                    <Button type="button" variant="outline" size="sm" className="h-8 gap-1.5" onClick={() => logoRef.current?.click()}>
+                                        <Upload className="w-3.5 h-3.5" />
+                                        Add logo
+                                    </Button>
+                                ) : (
+                                    <div className="grid gap-4 sm:grid-cols-2">
+                                        <div className="space-y-3">
+                                        <div className="flex items-center gap-2">
+                                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                                            <img src={logo.url} alt="Logo" className="h-10 w-10 object-contain rounded border bg-[repeating-conic-gradient(#f3f4f6_0%_25%,#fff_0%_50%)] bg-[length:10px_10px]" />
+                                            <div className="min-w-0">
+                                                <p className="text-xs font-medium truncate max-w-[140px]" title={logo.file.name}>{logo.file.name}</p>
+                                                <div className="flex gap-2 text-[11px]">
+                                                    <button type="button" className="text-primary hover:underline" onClick={() => logoRef.current?.click()}>Change</button>
+                                                    <button type="button" className="text-destructive hover:underline" onClick={removeLogo}>Remove</button>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div>
+                                            <p className="text-[11px] text-muted-foreground mb-1">Position</p>
+                                            <div role="radiogroup" aria-label="Logo position" className="grid grid-cols-3 gap-1 w-[78px]">
+                                                {LOGO_POSITIONS.map((p) => (
+                                                    <button
+                                                        key={p}
+                                                        type="button"
+                                                        role="radio"
+                                                        aria-checked={logoPos === p}
+                                                        aria-label={POSITION_LABELS[p]}
+                                                        title={POSITION_LABELS[p]}
+                                                        onClick={() => setLogoPos(p)}
+                                                        className={cn(
+                                                            "h-6 w-6 rounded border flex items-center justify-center",
+                                                            logoPos === p ? "border-primary bg-primary" : "border-border bg-muted/40 hover:border-primary/50"
+                                                        )}
+                                                    >
+                                                        <span className={cn("h-1.5 w-1.5 rounded-full", logoPos === p ? "bg-primary-foreground" : "bg-muted-foreground/40")} />
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                        <div>
+                                            <p className="text-[11px] text-muted-foreground mb-1">Size</p>
+                                            <div role="radiogroup" aria-label="Logo size" className="inline-flex rounded-md bg-muted p-0.5">
+                                                {(["sm", "md", "lg"] as LogoSize[]).map((sz) => (
+                                                    <button
+                                                        key={sz}
+                                                        type="button"
+                                                        role="radio"
+                                                        aria-checked={logoSize === sz}
+                                                        onClick={() => setLogoSize(sz)}
+                                                        className={cn(
+                                                            "px-2.5 py-1 text-[11px] rounded font-medium",
+                                                            logoSize === sz ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground"
+                                                        )}
+                                                    >
+                                                        {sz === "sm" ? "Small" : sz === "md" ? "Medium" : "Large"}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                        </div>
+                                        <div>
+                                            <p className="text-[11px] text-muted-foreground mb-1">Live preview</p>
+                                            <div className="relative aspect-[4/3] w-full overflow-hidden rounded-md border bg-muted">
+                                                {result ? (
+                                                    // eslint-disable-next-line @next/next/no-img-element
+                                                    <img src={result.url} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" />
+                                                ) : (
+                                                    <span className="absolute inset-0 flex items-center justify-center px-3 text-center text-[11px] text-muted-foreground">
+                                                        Your generated image appears here
+                                                    </span>
+                                                )}
+                                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                <img src={logo.url} alt="" aria-hidden className="absolute object-contain pointer-events-none" style={logoOverlayStyle(logoPos, logoSize)} />
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+                                {logo && (
+                                    <div className="space-y-1.5 pt-1">
+                                        <label className="flex items-center gap-2 text-xs cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={matchLogo}
+                                                onChange={(e) => setMatchLogo(e.target.checked)}
+                                                className="h-3.5 w-3.5 accent-primary"
+                                            />
+                                            Match the image to my logo
+                                            {palette.length > 0 && (
+                                                <span className="flex items-center gap-1" aria-label={`Logo colours: ${palette.join(", ")}`}>
+                                                    {palette.map((c) => (
+                                                        <span key={c} title={c} className="h-3.5 w-3.5 rounded-full border border-border" style={{ backgroundColor: c }} />
+                                                    ))}
+                                                </span>
+                                            )}
+                                        </label>
+                                        <p className="text-[11px] text-muted-foreground leading-relaxed">
+                                            {matchLogo
+                                                ? `The image uses your logo's colours and keeps the ${POSITION_LABELS[logoPos].toLowerCase()} clear for it. Click Generate again after changing this.`
+                                                : "Your logo is placed on the image as it is generated."}
+                                        </p>
+                                    </div>
+                                )}
+                                <input
+                                    ref={logoRef}
+                                    type="file"
+                                    accept={LOGO_TYPES.join(",")}
+                                    className="hidden"
+                                    onChange={(e) => { chooseLogo(e.target.files?.[0]); e.target.value = ""; }}
+                                />
+                            </div>
                         </div>
 
                         {result && (
@@ -234,14 +499,27 @@ export function AiImagePanel({ onInsert }: AiImagePanelProps) {
                                     aria-label="Preview generated image"
                                     title="Click to preview"
                                 >
-                                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                                    <img src={result.url} alt="Generated" className="h-24 w-24 object-cover" />
+                                    {shownUrl ? (
+                                        // eslint-disable-next-line @next/next/no-img-element
+                                        <img src={shownUrl} alt="Generated" className="h-24 w-24 object-cover" />
+                                    ) : (
+                                        <span className="flex h-24 w-24 items-center justify-center">
+                                            <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
+                                        </span>
+                                    )}
                                     <span className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity">
                                         <Maximize2 className="w-5 h-5 text-white" />
                                     </span>
                                 </button>
-                                <Button type="button" size="sm" variant="secondary" className="h-7 text-xs" onClick={() => onInsert(result)}>
-                                    Insert into body
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="secondary"
+                                    className="h-7 text-xs"
+                                    disabled={inserting || !shownUrl}
+                                    onClick={() => void insert()}
+                                >
+                                    {inserting ? "Adding…" : insertedKey === currentKey ? "Inserted ✓ · add again" : "Insert into body"}
                                 </Button>
                             </div>
                         )}
@@ -257,15 +535,20 @@ export function AiImagePanel({ onInsert }: AiImagePanelProps) {
                             <DialogDescription className="truncate">{result.filename}</DialogDescription>
                         </DialogHeader>
                         <div className="flex items-center justify-center rounded-md border bg-muted/30 p-2">
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img src={result.url} alt="Generated preview" className="max-h-[65vh] w-auto object-contain rounded" />
+                            {shownUrl ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img src={shownUrl} alt="Generated preview" className="max-h-[65vh] w-auto object-contain rounded" />
+                            ) : (
+                                <Loader2 className="w-5 h-5 animate-spin text-muted-foreground" />
+                            )}
                         </div>
                         <DialogFooter>
                             <Button type="button" variant="outline" onClick={() => setPreviewOpen(false)}>Close</Button>
                             <Button
                                 type="button"
-                                onClick={() => {
-                                    onInsert(result);
+                                disabled={inserting || !shownUrl}
+                                onClick={async () => {
+                                    await insert();
                                     setPreviewOpen(false);
                                 }}
                             >

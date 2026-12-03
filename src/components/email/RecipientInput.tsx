@@ -103,6 +103,16 @@ export function RecipientInput({ id, value, onChange, contacts, internalDomain, 
         return m;
     }, [contacts]);
 
+    // Names used by more than one chip in this field: those chips also show the address's domain.
+    const repeatedNames = useMemo(() => {
+        const seen = new Map<string, number>();
+        list.forEach((e) => {
+            const n = byEmail.get(e.toLowerCase())?.name?.trim().toLowerCase();
+            if (n) seen.set(n, (seen.get(n) ?? 0) + 1);
+        });
+        return new Set([...seen].filter(([, count]) => count > 1).map(([n]) => n));
+    }, [list, byEmail]);
+
     const suggestions = useMemo(() => {
         const q = text.trim().toLowerCase();
         if (!q) return [];
@@ -230,7 +240,12 @@ export function RecipientInput({ id, value, onChange, contacts, internalDomain, 
                         >
                             {!valid && <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
                             {valid && contact && <span className="h-2 w-2 shrink-0 rounded-full bg-success" aria-hidden="true" />}
-                            <span className="truncate">{contact?.name || email}</span>
+                            <span className="truncate">
+                                {contact?.name || email}
+                                {contact?.name && repeatedNames.has(contact.name.trim().toLowerCase()) && (
+                                    <span className="opacity-70"> · {domain}</span>
+                                )}
+                            </span>
                             <button
                                 type="button"
                                 onClick={(e) => {

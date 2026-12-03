@@ -84,6 +84,16 @@ const defaultRoles: ContactRole[] = [
 
 const defaultBulkGroups: BulkGroup[] = [];
 
+/** Role and group lists as the API returns them. */
+interface ContactLists {
+    roles: string[];
+    groups: string[];
+}
+
+const DEFAULT_ROLE_NAMES = new Set(defaultRoles.map((r) => r.name.toLowerCase()));
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
 // Group badges — tonal pills, no borders. Light bg + dark on-tone text for guaranteed contrast.
 const groupColors = [
     { bg: "bg-blue-100 dark:bg-blue-950/50", text: "text-blue-800 dark:text-blue-200" },
@@ -122,12 +132,22 @@ export default function ContactsPage() {
     const [bulkGroups, setBulkGroups] = useState<BulkGroup[]>(defaultBulkGroups);
     const [reloadKey, setReloadKey] = useState(0);
 
+    const [dialogOpen, setDialogOpen] = useState(false);
+    // Names double as ids: they're unique per list.
+    const applyLists = (lists: Partial<ContactLists>) => {
+        if (lists.roles) {
+            setRoles(lists.roles.map((name) => ({ id: name, name, isDefault: DEFAULT_ROLE_NAMES.has(name.toLowerCase()) })));
+        }
+        if (lists.groups) setBulkGroups(lists.groups.map((name) => ({ id: name, name })));
+    };
+
     // Load contacts + derive groups from server
     useEffect(() => {
         let cancelled = false;
         (async () => {
             try {
-                const { data } = await backend.get("/api/contacts");
+                // `_` makes every load a fresh request, so a reload never gets a cached list.
+                const { data } = await backend.get("/api/contacts", { params: { _: Date.now() } });
                 if (cancelled) return;
                 const items: Contact[] = (data.items ?? []).map((c: Contact) => ({
                     id: c.id,
@@ -139,10 +159,12 @@ export default function ContactsPage() {
                     totalEmails: c.totalEmails ?? 0,
                 }));
                 setContacts(items);
-                // Derive bulk groups from existing contacts so the filter works
-                const groupSet = new Set<string>();
-                items.forEach((c) => c.groups.forEach((g) => groupSet.add(g)));
-                setBulkGroups(Array.from(groupSet).map((name, i) => ({ id: String(i + 1), name })));
+                // Saved Role and Group lists (plus any value a contact already uses).
+                const { data: lists } = await backend.get<ContactLists>("/api/contacts/lists", { params: { _: Date.now() } });
+                if (cancelled) return;
+                applyLists(lists);
+                // Dashboard's "Add Contact" links here with ?new=1.
+                if (new URLSearchParams(window.location.search).get("new")) setDialogOpen(true);
             } catch (err) {
                 console.error("Failed to load contacts", err);
             } finally {
@@ -156,7 +178,6 @@ export default function ContactsPage() {
     const [companyFilter, setCompanyFilter] = useState<Set<string>>(new Set());
     const [roleFilter, setRoleFilter] = useState<Set<string>>(new Set());
     const [groupFilter, setGroupFilter] = useState<Set<string>>(new Set());
-    const [dialogOpen, setDialogOpen] = useState(false);
     const [editContact, setEditContact] = useState<Contact | null>(null);
     const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
     const [contactToDelete, setContactToDelete] = useState<Contact | null>(null);
@@ -257,6 +278,8 @@ export default function ContactsPage() {
                 parts.push(`${invalid.length} skipped as invalid (${sample}${invalid.length > 3 ? "; …" : ""})`);
             }
             toast({ title: "Contacts imported", description: parts.join(", ") + ".", variant: invalid.length ? undefined : "success" });
+            // Show the list loading, then the imported contacts, without a page refresh.
+            setContactsLoading(true);
             setReloadKey((k) => k + 1);
         } catch (err) {
             toast({ title: "Import failed", description: err instanceof Error ? err.message : String(err), variant: "destructive" });
@@ -414,7 +437,7 @@ export default function ContactsPage() {
             setContacts((prev) => prev.filter((c) => !selectedContacts.has(c.id)));
             toast({
                 title: "Contacts deleted",
-                description: `${selectedContacts.size} contact(s) have been removed successfully.`,
+                description: `${plural(selectedContacts.size, "contact")} removed.`,
                 variant: "success",
             });
             setSelectedContacts(new Set());
@@ -446,7 +469,14 @@ export default function ContactsPage() {
         }
     };
 
-    const handleBulkAssignGroup = (groupName: string) => {
+    const handleBulkAssignGroup = async (groupName: string) => {
+        const ids = Array.from(selectedContacts);
+        try {
+            await backend.post("/api/contacts/bulk-groups", { ids, group: groupName, action: "add" });
+        } catch (err) {
+            toast({ title: "Couldn't add to group", description: err instanceof Error ? err.message : String(err), variant: "destructive" });
+            return;
+        }
         setContacts((prev) =>
             prev.map((c) =>
                 selectedContacts.has(c.id) && !c.groups.includes(groupName)
@@ -454,20 +484,23 @@ export default function ContactsPage() {
                     : c
             )
         );
+        if (!bulkGroups.some((g) => g.name === groupName)) {
+            setBulkGroups((prev) => [...prev, { id: groupName, name: groupName }]);
+        }
         toast({
             title: "Group assigned",
-            description: `${selectedContacts.size} contact(s) added to "${groupName}".`,
+            description: `${plural(ids.length, "contact")} added to "${groupName}".`,
             variant: "success",
         });
         setSelectedContacts(new Set());
     };
 
-    const handleBulkRemoveGroup = (groupName: string) => {
-        const affectedCount = contacts.filter(
+    const handleBulkRemoveGroup = async (groupName: string) => {
+        const affected = contacts.filter(
             (c) => selectedContacts.has(c.id) && c.groups.includes(groupName)
-        ).length;
+        );
 
-        if (affectedCount === 0) {
+        if (affected.length === 0) {
             toast({
                 title: "No changes made",
                 description: `None of the selected contacts belong to "${groupName}".`,
@@ -476,6 +509,12 @@ export default function ContactsPage() {
             return;
         }
 
+        try {
+            await backend.post("/api/contacts/bulk-groups", { ids: affected.map((c) => c.id), group: groupName, action: "remove" });
+        } catch (err) {
+            toast({ title: "Couldn't remove from group", description: err instanceof Error ? err.message : String(err), variant: "destructive" });
+            return;
+        }
         setContacts((prev) =>
             prev.map((c) =>
                 selectedContacts.has(c.id)
@@ -485,7 +524,7 @@ export default function ContactsPage() {
         );
         toast({
             title: "Group removed",
-            description: `${affectedCount} contact(s) removed from "${groupName}".`,
+            description: `${plural(affected.length, "contact")} removed from "${groupName}".`,
             variant: "success",
         });
         setSelectedContacts(new Set());
@@ -504,13 +543,16 @@ export default function ContactsPage() {
                 const { data: updated } = await backend.patch(`/api/contacts/${contactData.id}`, contactData);
                 setContacts((prev) => prev.map((c) => (c.id === contactData.id ? { ...c, ...updated } : c)));
                 toast({ title: "Contact updated", description: "The contact has been updated successfully.", variant: "success" });
+                return true;
             } else {
                 const { data: created } = await backend.post("/api/contacts", contactData);
                 setContacts((prev) => [created, ...prev]);
                 toast({ title: "Contact added", description: "The new contact has been added successfully.", variant: "success" });
             }
+            return true;
         } catch (err) {
             toast({ title: "Save failed", description: err instanceof Error ? err.message : String(err), variant: "destructive" });
+            return false;
         }
     };
 
@@ -542,8 +584,11 @@ export default function ContactsPage() {
         return { failed };
     };
 
-    // Role management
-    const handleAddRole = (name: string) => {
+    // Role management — saved to the API; renames and deletes also update the contacts.
+    const listError = (title: string, err: unknown) =>
+        toast({ title, description: err instanceof Error ? err.message : String(err), variant: "destructive" });
+
+    const handleAddRole = async (name: string) => {
         const exists = roles.some((r) => r.name.toLowerCase() === name.toLowerCase());
         if (exists) {
             toast({
@@ -553,21 +598,22 @@ export default function ContactsPage() {
             });
             return;
         }
-        const newRole: ContactRole = {
-            id: String(Date.now()),
-            name,
-        };
-        setRoles((prev) => [...prev, newRole]);
-        toast({
-            title: "Role created",
-            description: `"${name}" role has been created.`,
-            variant: "success",
-        });
+        try {
+            const { data } = await backend.post<ContactLists>("/api/contacts/roles", { name });
+            applyLists(data);
+            toast({
+                title: "Role created",
+                description: `"${name}" role has been created.`,
+                variant: "success",
+            });
+        } catch (err) {
+            listError("Couldn't create role", err);
+        }
     };
 
-    const handleEditRole = (id: string, name: string) => {
+    const handleEditRole = async (id: string, name: string) => {
         const oldRole = roles.find((r) => r.id === id);
-        if (!oldRole) return;
+        if (!oldRole || oldRole.name === name) return;
 
         const exists = roles.some((r) => r.id !== id && r.name.toLowerCase() === name.toLowerCase());
         if (exists) {
@@ -579,9 +625,13 @@ export default function ContactsPage() {
             return;
         }
 
-        setRoles((prev) =>
-            prev.map((r) => (r.id === id ? { ...r, name } : r))
-        );
+        try {
+            const { data } = await backend.post<ContactLists>("/api/contacts/roles/rename", { from: oldRole.name, to: name });
+            applyLists(data);
+        } catch (err) {
+            listError("Couldn't rename role", err);
+            return;
+        }
 
         setContacts((prev) =>
             prev.map((c) => (c.role === oldRole.name ? { ...c, role: name } : c))
@@ -594,24 +644,32 @@ export default function ContactsPage() {
         });
     };
 
-    const handleDeleteRole = (id: string) => {
+    const handleDeleteRole = async (id: string) => {
         const roleToDelete = roles.find((r) => r.id === id);
         if (!roleToDelete) return;
 
-        setRoles((prev) => prev.filter((r) => r.id !== id));
-
-        const remainingRoles = roles.filter((r) => r.id !== id);
-        if (remainingRoles.length > 0) {
-            setContacts((prev) =>
-                prev.map((c) =>
-                    c.role === roleToDelete.name ? { ...c, role: remainingRoles[0].name } : c
-                )
-            );
+        let movedTo: string;
+        try {
+            const { data } = await backend.post<ContactLists & { movedTo: string }>("/api/contacts/roles/delete", {
+                name: roleToDelete.name,
+            });
+            applyLists(data);
+            movedTo = data.movedTo;
+        } catch (err) {
+            listError("Couldn't delete role", err);
+            return;
         }
+
+        const moved = contacts.filter((c) => c.role === roleToDelete.name).length;
+        setContacts((prev) =>
+            prev.map((c) => (c.role === roleToDelete.name ? { ...c, role: movedTo } : c))
+        );
 
         toast({
             title: "Role deleted",
-            description: `"${roleToDelete.name}" role has been deleted.`,
+            description: moved
+                ? `"${roleToDelete.name}" was deleted. ${plural(moved, "contact")} moved to ${movedTo}.`
+                : `"${roleToDelete.name}" role has been deleted.`,
             variant: "success",
         });
     };
@@ -620,8 +678,8 @@ export default function ContactsPage() {
         return contacts.filter((c) => c.role === roleName).length;
     };
 
-    // Bulk group management
-    const handleAddBulkGroup = (name: string) => {
+    // Bulk group management — saved to the API.
+    const handleAddBulkGroup = async (name: string) => {
         const exists = bulkGroups.some((g) => g.name.toLowerCase() === name.toLowerCase());
         if (exists) {
             toast({
@@ -631,21 +689,23 @@ export default function ContactsPage() {
             });
             return;
         }
-        const newGroup: BulkGroup = {
-            id: String(Date.now()),
-            name,
-        };
-        setBulkGroups((prev) => [...prev, newGroup]);
-        toast({
-            title: "Group created",
-            description: `"${name}" group has been created.`,
-            variant: "success",
-        });
+        try {
+            const { data } = await backend.post<ContactLists>("/api/contacts/groups", { name });
+            applyLists(data);
+            toast({
+                title: "Group created",
+                description: `"${name}" group has been created.`,
+                variant: "success",
+            });
+        } catch (err) {
+            listError("Couldn't create group", err);
+        }
     };
 
-    const handleEditBulkGroup = (id: string, name: string) => {
+    const handleEditBulkGroup = async (id: string, name: string): Promise<boolean> => {
         const oldGroup = bulkGroups.find((g) => g.id === id);
-        if (!oldGroup) return;
+        if (!oldGroup) return false;
+        if (oldGroup.name === name) return true;
 
         const exists = bulkGroups.some((g) => g.id !== id && g.name.toLowerCase() === name.toLowerCase());
         if (exists) {
@@ -654,12 +714,16 @@ export default function ContactsPage() {
                 description: "A group with this name already exists.",
                 variant: "destructive",
             });
-            return;
+            return false;
         }
 
-        setBulkGroups((prev) =>
-            prev.map((g) => (g.id === id ? { ...g, name } : g))
-        );
+        try {
+            const { data } = await backend.post<ContactLists>("/api/contacts/groups/rename", { from: oldGroup.name, to: name });
+            applyLists(data);
+        } catch (err) {
+            listError("Couldn't rename group", err);
+            return false;
+        }
 
         // Update contacts with the old group name
         setContacts((prev) =>
@@ -674,13 +738,20 @@ export default function ContactsPage() {
             description: `Group renamed to "${name}".`,
             variant: "success",
         });
+        return true;
     };
 
-    const handleDeleteBulkGroup = (id: string) => {
+    const handleDeleteBulkGroup = async (id: string): Promise<boolean> => {
         const groupToDelete = bulkGroups.find((g) => g.id === id);
-        if (!groupToDelete) return;
+        if (!groupToDelete) return false;
 
-        setBulkGroups((prev) => prev.filter((g) => g.id !== id));
+        try {
+            const { data } = await backend.post<ContactLists>("/api/contacts/groups/delete", { name: groupToDelete.name });
+            applyLists(data);
+        } catch (err) {
+            listError("Couldn't delete group", err);
+            return false;
+        }
 
         // Remove group from all contacts
         setContacts((prev) =>
@@ -695,14 +766,25 @@ export default function ContactsPage() {
             description: `"${groupToDelete.name}" group has been deleted.`,
             variant: "success",
         });
+        return true;
     };
 
     const getBulkGroupContactCount = (groupName: string) => {
         return contacts.filter((c) => c.groups.includes(groupName)).length;
     };
 
-    const handleReorderBulkGroups = (reorderedGroups: BulkGroup[]) => {
+    const handleReorderBulkGroups = async (reorderedGroups: BulkGroup[]) => {
+        const previous = bulkGroups;
         setBulkGroups(reorderedGroups);
+        try {
+            const { data } = await backend.put<ContactLists>("/api/contacts/groups/order", {
+                groups: reorderedGroups.map((g) => g.name),
+            });
+            applyLists(data);
+        } catch (err) {
+            setBulkGroups(previous);
+            listError("Couldn't save the new order", err);
+        }
     };
 
     const handleQuickCreateGroup = () => {
@@ -723,18 +805,19 @@ export default function ContactsPage() {
         setEditGroupName(groupName);
     };
 
-    const handleSaveEditGroupInFilter = () => {
+    const handleSaveEditGroupInFilter = async () => {
         if (!editingGroupInFilter || !editGroupName.trim()) return;
 
         const group = bulkGroups.find((g) => g.name === editingGroupInFilter);
         if (group) {
             const oldName = editingGroupInFilter;
-            handleEditBulkGroup(group.id, editGroupName.trim());
+            const newName = editGroupName.trim();
+            const renamed = await handleEditBulkGroup(group.id, newName);
             // Update the filter if the current filter was renamed
-            if (groupFilter.has(oldName)) {
+            if (renamed && groupFilter.has(oldName)) {
                 const next = new Set(groupFilter);
                 next.delete(oldName);
-                next.add(editGroupName.trim());
+                next.add(newName);
                 setGroupFilter(next);
             }
         }
@@ -747,12 +830,12 @@ export default function ContactsPage() {
         setEditGroupName("");
     };
 
-    const handleConfirmDeleteGroup = () => {
+    const handleConfirmDeleteGroup = async () => {
         if (groupToDelete) {
             const group = bulkGroups.find((g) => g.name === groupToDelete);
             if (group) {
-                handleDeleteBulkGroup(group.id);
-                if (groupFilter.has(groupToDelete)) {
+                const deleted = await handleDeleteBulkGroup(group.id);
+                if (deleted && groupFilter.has(groupToDelete)) {
                     const next = new Set(groupFilter);
                     next.delete(groupToDelete);
                     setGroupFilter(next);
@@ -844,7 +927,7 @@ export default function ContactsPage() {
                     icon={Users}
                     title="Contacts"
                     count={contacts.length}
-                    description={`${bulkGroups.length} groups · ${contacts.reduce((s, c) => s + c.totalEmails, 0).toLocaleString()} emails sent`}
+                    description={`${plural(bulkGroups.length, "group")} · ${plural(contacts.reduce((s, c) => s + c.totalEmails, 0), "email")} sent`}
                     action={
                         <>
                                     <DropdownMenu>

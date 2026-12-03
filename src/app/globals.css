@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* dark: utilities follow the theme chosen in the app (class on <html>), not only the OS setting. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   /* Geist (same as Nexus-TG) is loaded by next/font in app/layout.tsx and exposed as --font-app.
      (Roboto was never loaded, so headings fell back to a system font.) */

@@ -206,7 +206,7 @@ export const RolesManagementDialog = ({
                         <AlertDialogDescription>
                             Are you sure you want to delete the "{roleToDelete?.name}" role?
                             {getRoleContactCount(roleToDelete?.name || "") > 0 && (
-                                <> Contacts with this role will need to be reassigned.</>
+                                <> Its contacts will move to the Others role.</>
                             )}
                         </AlertDialogDescription>
                     </AlertDialogHeader>

@@ -28,7 +28,7 @@ import {
 const schema = z.object({
     name: z.string().min(1, "Full name is required"),
     email: z.string().email("Enter a valid email address"),
-    company: z.string().min(1, "Company is required"),
+    company: z.string(),
     role: z.string().min(1, "Role is required"),
     groups: z.array(z.string()),
 });
@@ -47,7 +47,8 @@ interface ContactData {
 interface ContactDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
-    onSubmit: (contact: ContactData) => void;
+    /** Resolve false to keep the dialog open (e.g. the save failed). */
+    onSubmit: (contact: ContactData) => void | Promise<boolean | void>;
     editContact?: ContactData | null;
     roleOptions: string[];
     groupOptions: string[];
@@ -98,9 +99,9 @@ export const ContactDialog = ({
         }
     };
 
-    const onFormSubmit = (data: FormData) => {
-        onSubmit({ id: editContact?.id, ...data });
-        onOpenChange(false);
+    const onFormSubmit = async (data: FormData) => {
+        const saved = await onSubmit({ id: editContact?.id, ...data, company: data.company.trim() });
+        if (saved !== false) onOpenChange(false);
     };
 
     return (
@@ -134,7 +135,7 @@ export const ContactDialog = ({
                     </div>
 
                     <div className="space-y-1.5">
-                        <Label htmlFor="contact-company">Company <span className="text-destructive">*</span></Label>
+                        <Label htmlFor="contact-company">Company</Label>
                         <Input id="contact-company" placeholder="Enter company name" {...register("company")} aria-invalid={!!errors.company} />
                         {errors.company && <p className="text-xs text-destructive">{errors.company.message}</p>}
                     </div>

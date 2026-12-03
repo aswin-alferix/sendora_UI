@@ -29,7 +29,7 @@ const statusConfig = {
     },
     pending: {
         icon: Clock,
-        label: "Pending",
+        label: "Scheduled",
         className: "bg-warning/10 text-warning",
     },
     failed: {

@@ -49,7 +49,7 @@ export default function HistoryPage() {
         let cancelled = false;
         (async () => {
             try {
-                const { data } = await backend.get("/api/emails");
+                const { data } = await backend.get("/api/emails", { params: { limit: 500 } });
                 if (cancelled) return;
                 const mapped: ActivityItem[] = (data.items ?? []).map(
                     (e: { id: string; status: string; to: string[]; sentAt?: string; scheduledAt?: string; createdAt: string }) => {
@@ -66,6 +66,9 @@ export default function HistoryPage() {
                     }
                 );
                 setItems(mapped);
+                // Dashboard's "View Schedule" links here with ?status=scheduled.
+                const status = new URLSearchParams(window.location.search).get("status");
+                if (status && (FILTERS as string[]).includes(status)) setActiveFilter(status as ActivityType);
             } catch (err) {
                 console.error("Failed to load history", err);
             } finally {

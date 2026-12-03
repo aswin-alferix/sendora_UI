@@ -102,6 +102,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     // Check the session on load (cookies are httpOnly, so ask the API).
     useEffect(() => {
+        // Left behind by the old token-based login; sessions use cookies now.
+        try {
+            localStorage.removeItem("auth_token");
+            localStorage.removeItem("auth_email");
+        } catch {
+            /* storage blocked */
+        }
         let cancelled = false;
         fetchSessionUser().then((u) => {
             if (cancelled) return;

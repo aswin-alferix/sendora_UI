@@ -78,7 +78,8 @@ export default function SettingsPage() {
 
     const fullName = user ? `${user.firstName} ${user.lastName}`.trim() || "Microsoft User" : "—";
     const email = user?.email ?? "—";
-    const company = user?.company ?? "—";
+    // Only shown when the account has one; Sendora doesn't receive a company for every user.
+    const company = user?.company?.trim();
 
     return (
         <div className="px-4 py-6 md:px-8">
@@ -116,15 +117,17 @@ export default function SettingsPage() {
                             <div className="grid gap-4 sm:grid-cols-2">
                                 <ProfileField label="Full name" value={fullName} icon={UserCircle} />
                                 <ProfileField label="Email" value={email} icon={Mail} />
-                                <div className="sm:col-span-2">
-                                    <ProfileField label="Company" value={company} icon={Building2} />
-                                </div>
+                                {company && (
+                                    <div className="sm:col-span-2">
+                                        <ProfileField label="Company" value={company} icon={Building2} />
+                                    </div>
+                                )}
                             </div>
 
                             <div className="flex items-start gap-2.5 px-3 py-2.5 rounded-md bg-muted/40 text-xs text-muted-foreground">
                                 <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-primary" />
                                 <span>
-                                    To update name, email, or company, edit your profile at{" "}
+                                    To update your name or email, edit your profile at{" "}
                                     <a
                                         href="https://myaccount.microsoft.com"
                                         target="_blank"

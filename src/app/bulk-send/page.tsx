@@ -123,6 +123,22 @@ function highlightPlaceholders(html: string): string {
         .join("");
 }
 
+/** Bulk Send progress, kept for this browser tab so leaving the page doesn't lose it. */
+const PROGRESS_KEY = "bulk_send_progress";
+
+interface SavedProgress {
+    step: StepId;
+    audienceTab: "filters" | "people" | "addresses";
+    templateId: string;
+    companies: string[];
+    roles: string[];
+    groups: string[];
+    contactIds: string[];
+    extraEmails: string;
+    excluded: string[];
+    customVariables: Record<string, string>;
+}
+
 function toggleInSet<T>(set: Set<T>, value: T): Set<T> {
     const next = new Set(set);
     if (next.has(value)) next.delete(value);
@@ -184,6 +200,54 @@ function BulkSendContent() {
     const [stoppedReason, setStoppedReason] = useState<string | null>(null);
     const cancelRef = useRef(false);
 
+    // ── Keep progress when the user leaves the page and comes back ───────
+    // Set once the saved progress (if any) has been put back, so saving can start.
+    const restoredRef = useRef(false);
+
+    useEffect(() => {
+        // Not while sending, and not after: a finished send was cleared on purpose.
+        if (loading || !restoredRef.current || sending || total > 0) return;
+        const progress: SavedProgress = {
+            step,
+            audienceTab,
+            templateId,
+            companies: [...selectedCompanies],
+            roles: [...selectedRoles],
+            groups: [...selectedGroups],
+            contactIds: [...selectedContactIds],
+            extraEmails,
+            excluded: [...excluded],
+            customVariables,
+        };
+        try {
+            sessionStorage.setItem(PROGRESS_KEY, JSON.stringify(progress));
+        } catch {
+            /* storage full or blocked: nothing to keep */
+        }
+    }, [loading, sending, total, step, audienceTab, templateId, selectedCompanies, selectedRoles, selectedGroups, selectedContactIds, extraEmails, excluded, customVariables]);
+
+    /** Put back what the user had picked before leaving the page (kept for this tab only). */
+    const restoreProgress = () => {
+        // A template in the URL means a fresh start from Templates.
+        if (searchParams?.get("template")) return;
+        try {
+            const saved = JSON.parse(sessionStorage.getItem(PROGRESS_KEY) ?? "null") as SavedProgress | null;
+            if (!saved) return;
+            setStep(saved.step);
+            setAudienceTab(saved.audienceTab);
+            setTemplateId(saved.templateId);
+            setSelectedCompanies(new Set(saved.companies));
+            setSelectedRoles(new Set(saved.roles));
+            setSelectedGroups(new Set(saved.groups));
+            setSelectedContactIds(new Set(saved.contactIds));
+            setExtraEmails(saved.extraEmails);
+            setExcluded(new Set(saved.excluded));
+            setCustomVariables(saved.customVariables);
+        } catch {
+            /* start fresh */
+        }
+    };
+
     // ── Load templates, contacts, default signature, mail config ─────────
     useEffect(() => {
         let cancelled = false;
@@ -218,6 +282,7 @@ function BulkSendContent() {
                 );
                 const def = (sData.items ?? []).find((s: { isDefault?: boolean }) => s.isDefault);
                 setSignatureHtml(def?.content ?? "");
+                restoreProgress();
             } catch (err) {
                 console.error("Failed to load bulk send data", err);
                 toast({
@@ -226,10 +291,15 @@ function BulkSendContent() {
                     variant: "destructive",
                 });
             } finally {
-                if (!cancelled) setLoading(false);
+                if (!cancelled) {
+                    restoredRef.current = true;
+                    setLoading(false);
+                }
             }
         })();
         return () => { cancelled = true; };
+        // restoreProgress only uses state setters and the URL; it doesn't need to re-run the load.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [toast]);
 
     // ── Derived: audience ─────────────────────────────────────────────────
@@ -293,7 +363,7 @@ function BulkSendContent() {
         );
     }, [contacts, contactSearch]);
 
-    const { invalidExtras, allRecipients } = useMemo(() => {
+    const { invalidExtras, allRecipients, pastedCount } = useMemo(() => {
         const byEmail = new Map<string, Recipient>();
         const add = (email: string, name: string, company: string) => {
             const key = email.trim().toLowerCase();
@@ -315,6 +385,7 @@ function BulkSendContent() {
         });
 
         const invalid: string[] = [];
+        let pasted = 0;
         extraEmails
             .split(/[\s,;]+/)
             .map((s) => s.trim())
@@ -325,11 +396,26 @@ function BulkSendContent() {
                     return;
                 }
                 const known = contactsByEmail.get(e.toLowerCase());
+                if (!byEmail.has(e.toLowerCase())) pasted++;
                 add(e, known?.name ?? "", known?.company ?? "");
             });
 
-        return { invalidExtras: invalid, allRecipients: [...byEmail.values()] };
+        return { invalidExtras: invalid, allRecipients: [...byEmail.values()], pastedCount: pasted };
     }, [contacts, contactsByEmail, selectedCompanies, selectedRoles, selectedGroups, selectedContactIds, extraEmails]);
+
+    // Contacts already included by the filters or a group (shown ticked in "Pick people").
+    const includedByFilters = useMemo(() => {
+        const filterActive = selectedCompanies.size > 0 || selectedRoles.size > 0;
+        const ids = new Set<string>();
+        contacts.forEach((c) => {
+            const matchesFilter =
+                filterActive &&
+                (selectedCompanies.size === 0 || selectedCompanies.has(c.company.trim())) &&
+                (selectedRoles.size === 0 || selectedRoles.has(c.role.trim()));
+            if (matchesFilter || c.groups.some((g) => selectedGroups.has(g))) ids.add(c.id);
+        });
+        return ids;
+    }, [contacts, selectedCompanies, selectedRoles, selectedGroups]);
 
     // Plain-English description of the organisation × role filter, e.g. "Contractor at Acme Corp"
     const filterSummary = useMemo(() => {
@@ -397,7 +483,7 @@ function BulkSendContent() {
     if (!template) blockers.push("Choose a template");
     if (template && !template.body.trim()) blockers.push("The chosen template has no message body");
     if (recipients.length === 0) blockers.push("Pick at least one recipient");
-    if (invalidExtras.length) blockers.push(`Fix ${invalidExtras.length} invalid email address(es)`);
+    if (invalidExtras.length) blockers.push(`Fix ${invalidExtras.length} invalid email ${invalidExtras.length === 1 ? "address" : "addresses"}`);
     if (missingCustom.length) blockers.push(`Fill in ${missingCustom.map((k) => `[${k}]`).join(", ")}`);
     if (!mailConfigured) blockers.push("Set up a mail provider in Settings → Mail");
 
@@ -407,18 +493,6 @@ function BulkSendContent() {
     const finished = !sending && total > 0;
 
     // ── Send ──────────────────────────────────────────────────────────────
-    const buildProviderFields = (config: MailConfigState): Record<string, unknown> => {
-        if (config.provider === "resend") return { apiKey: config.resendApiKey };
-        if (config.provider === "sendgrid") return { apiKey: config.sendgridApiKey };
-        if (config.provider === "ses") {
-            return {
-                awsAccessKeyId: config.sesAccessKeyId,
-                awsSecretAccessKey: config.sesSecretAccessKey,
-                awsRegion: config.sesRegion,
-            };
-        }
-        return {}; // graph: credentials live on the server
-    };
 
     const handleSend = async () => {
         if (!template || !mailConfig || blockers.length) return;
@@ -432,7 +506,6 @@ function BulkSendContent() {
             sendSeparately: true,
             customVariables: Object.keys(filledCustom).length ? filledCustom : undefined,
             attachmentIds: template.attachments.map((a) => a.id),
-            ...buildProviderFields(mailConfig),
         };
 
         cancelRef.current = false;
@@ -484,6 +557,8 @@ function BulkSendContent() {
         }
 
         setSending(false);
+        // Sent: nothing to come back to (and no chance of sending it twice).
+        sessionStorage.removeItem(PROGRESS_KEY);
         const ok = collected.filter((r) => r.ok).length;
         const failed = collected.length - ok;
         toast({
@@ -541,7 +616,7 @@ function BulkSendContent() {
         }
         if (id === "audience") {
             if (recipients.length === 0) return "Pick at least one recipient";
-            if (invalidExtras.length) return `Fix ${invalidExtras.length} invalid email address(es)`;
+            if (invalidExtras.length) return `Fix ${invalidExtras.length} invalid email ${invalidExtras.length === 1 ? "address" : "addresses"}`;
         }
         if (id === "personalise" && missingCustom.length) {
             return `Fill in ${missingCustom.map((k) => `[${k}]`).join(", ")}`;
@@ -804,13 +879,19 @@ function BulkSendContent() {
                                                     {filteredContacts.length === 0 ? (
                                                         <p className="p-3 text-xs text-muted-foreground">No matching contacts.</p>
                                                     ) : (
-                                                        filteredContacts.map((c) => (
+                                                        filteredContacts.map((c) => {
+                                                            const viaFilters = includedByFilters.has(c.id);
+                                                            return (
                                                             <label
                                                                 key={c.id}
-                                                                className="flex items-center gap-3 px-3 py-2 text-sm cursor-pointer hover:bg-muted/40"
+                                                                className={cn(
+                                                                    "flex items-center gap-3 px-3 py-2 text-sm hover:bg-muted/40",
+                                                                    viaFilters ? "cursor-default" : "cursor-pointer"
+                                                                )}
                                                             >
                                                                 <Checkbox
-                                                                    checked={selectedContactIds.has(c.id)}
+                                                                    checked={viaFilters || selectedContactIds.has(c.id)}
+                                                                    disabled={viaFilters}
                                                                     onCheckedChange={() => setSelectedContactIds((s) => toggleInSet(s, c.id))}
                                                                 />
                                                                 <span className="min-w-0 flex-1">
@@ -821,8 +902,12 @@ function BulkSendContent() {
                                                                         {c.role ? ` · ${c.role}` : ""}
                                                                     </span>
                                                                 </span>
+                                                                {viaFilters && (
+                                                                    <span className="shrink-0 text-[11px] text-muted-foreground">Included by filters</span>
+                                                                )}
                                                             </label>
-                                                        ))
+                                                            );
+                                                        })
                                                     )}
                                                 </div>
                                                 {selectedContactIds.size > 0 && (
@@ -937,7 +1022,7 @@ function BulkSendContent() {
                                     <StepHeading title="Review & send" description="Check the email as one recipient will see it." />
                                     {recipients.length > 1 && (
                                         <Select value={previewRecipient?.email ?? ""} onValueChange={setPreviewEmail}>
-                                            <SelectTrigger className="w-64 h-9 text-xs" aria-label="Preview as">
+                                            <SelectTrigger className="w-64 h-9 text-xs justify-between [&>span]:min-w-0 [&>span]:flex-1 [&>span]:truncate [&>span]:text-left" aria-label="Preview as">
                                                 <SelectValue placeholder="Preview as…" />
                                             </SelectTrigger>
                                             <SelectContent>
@@ -1038,6 +1123,10 @@ function BulkSendContent() {
                                     <dd>{selectedContactIds.size}</dd>
                                 </div>
                                 <div className="flex justify-between gap-2">
+                                    <dt className="text-muted-foreground">Pasted addresses</dt>
+                                    <dd>{pastedCount}</dd>
+                                </div>
+                                <div className="flex justify-between gap-2">
                                     <dt className="text-muted-foreground">Removed</dt>
                                     <dd>{excluded.size}</dd>
                                 </div>
@@ -1093,7 +1182,8 @@ function BulkSendContent() {
                 </div>
 
                 {/* ── Back / Continue ──────────────────────────────────── */}
-                <div className="flex flex-wrap items-center justify-between gap-3 bg-card rounded-2xl border border-border shadow-card px-5 py-3.5">
+                {/* Sticks to the bottom of the screen so Continue / Send is always in reach. */}
+                <div className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 bg-card rounded-2xl border border-border shadow-card px-5 py-3.5">
                     <Button
                         type="button"
                         variant="outline"

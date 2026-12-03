@@ -13,6 +13,16 @@ import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { RichTextEditor, type Attachment } from "@/components/email/RichTextEditor";
@@ -56,6 +66,31 @@ const schema = z.object({
 type FormData = z.infer<typeof schema>;
 
 const DRAFT_KEY = "compose_draft";
+
+const EMPTY_FORM = { to: "", cc: "", bcc: "", subject: "", body: "", sendSeparately: false };
+
+/** The autosaved draft, or null when there is none or it has nothing in it. */
+function readDraft(): typeof EMPTY_FORM | null {
+    if (typeof window === "undefined") return null;
+    try {
+        const saved = localStorage.getItem(DRAFT_KEY);
+        if (!saved) return null;
+        const d = JSON.parse(saved);
+        const draft = {
+            to: d.to || "",
+            cc: d.cc || "",
+            bcc: d.bcc || "",
+            subject: d.subject || "",
+            body: d.body || "",
+            sendSeparately: !!d.sendSeparately,
+        };
+        const hasContent =
+            [draft.to, draft.cc, draft.bcc, draft.subject].some((v) => v.trim()) || !!draft.body.replace(/<[^>]*>/g, "").trim();
+        return hasContent ? draft : null;
+    } catch {
+        return null;
+    }
+}
 
 // ─── Sender (from the saved mail provider config) ────────────────────────────
 
@@ -173,6 +208,13 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
     const [scheduleOpen, setScheduleOpen] = useState(false);
     const [editorKey, setEditorKey] = useState(0);
 
+    // Opened with something to send (a contact, a template, a resend): start a
+    // fresh email from it instead of mixing it into the old draft, and ask what
+    // to do with that draft first.
+    const incoming = !!initialTo || initialSubject !== undefined || initialBody !== undefined;
+    const [savedDraft] = useState(readDraft);
+    const [draftChoiceOpen, setDraftChoiceOpen] = useState(incoming && !!savedDraft);
+
     const {
         register,
         handleSubmit,
@@ -184,29 +226,16 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
         formState: { errors, isSubmitting },
     } = useForm<FormData>({
         resolver: zodResolver(schema),
-        defaultValues: (() => {
-            const base = { to: initialTo, cc: "", bcc: "", subject: initialSubject ?? "", body: initialBody ?? "", sendSeparately: false };
-            if (typeof window === "undefined") return base;
-            try {
-                const saved = localStorage.getItem(DRAFT_KEY);
-                const draft = saved ? JSON.parse(saved) : {};
-                return {
-                    to: initialTo || draft.to || "",
-                    cc: draft.cc || "",
-                    bcc: draft.bcc || "",
-                    subject: initialSubject ?? draft.subject ?? "",
-                    body: initialBody ?? draft.body ?? "",
-                    sendSeparately: !!draft.sendSeparately,
-                };
-            } catch {
-                return base;
-            }
-        })(),
+        defaultValues: incoming
+            ? { ...EMPTY_FORM, to: initialTo, subject: initialSubject ?? "", body: initialBody ?? "" }
+            : (savedDraft ?? EMPTY_FORM),
     });
 
     // Auto-save draft every time form values change
     const watchedValues = watch();
     useEffect(() => {
+        // Don't overwrite the old draft until the user decides what to do with it.
+        if (draftChoiceOpen) return;
         const timeout = setTimeout(() => {
             localStorage.setItem(DRAFT_KEY, JSON.stringify(watchedValues));
             const { to, cc, bcc, subject, body } = watchedValues;
@@ -215,7 +244,16 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
             setDraftSavedAt(hasContent ? new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : null);
         }, 1000);
         return () => clearTimeout(timeout);
-    }, [watchedValues]);
+    }, [watchedValues, draftChoiceOpen]);
+
+    const keepOldDraft = () => {
+        if (savedDraft) {
+            reset(savedDraft);
+            setAttachments([]);
+            setEditorKey((k) => k + 1);
+        }
+        setDraftChoiceOpen(false);
+    };
 
     const clearDraft = useCallback(() => {
         localStorage.removeItem(DRAFT_KEY);
@@ -287,13 +325,7 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
             attachmentIds: attachments.flatMap((a) => (a.id ? [a.id] : [])),
         };
 
-        if (config.provider === "resend") payload.apiKey = config.resendApiKey;
-        else if (config.provider === "sendgrid") payload.apiKey = config.sendgridApiKey;
-        else if (config.provider === "ses") {
-            payload.awsAccessKeyId = config.sesAccessKeyId;
-            payload.awsSecretAccessKey = config.sesSecretAccessKey;
-            payload.awsRegion = config.sesRegion;
-        }
+        // Provider API keys are saved on the server (Settings → Mail); the API adds them.
 
         try {
             const res = await backend.post("/api/send", payload, anyStatus);
@@ -621,6 +653,19 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
                                 )}
                             />
                         }
+                        trailing={
+                            !watch("bcc") && (
+                                <button
+                                    type="button"
+                                    onClick={() => setShowBcc(false)}
+                                    title="Hide Bcc"
+                                    aria-label="Hide Bcc"
+                                    className="absolute right-1 top-[18px] -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+                                >
+                                    <X className="h-3.5 w-3.5" />
+                                </button>
+                            )
+                        }
                         />
                     )}
                     <div className="relative pt-1">
@@ -840,6 +885,22 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
                     {watch("scheduledAt") ? "Schedule Send" : "Send Email"}
                 </Button>
             </div>
+
+            <AlertDialog open={draftChoiceOpen}>
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>You have an unsent draft</AlertDialogTitle>
+                        <AlertDialogDescription>
+                            {savedDraft?.subject ? `"${savedDraft.subject}" hasn't been sent yet. ` : "Your last email hasn't been sent yet. "}
+                            Start a new email, or go back to the draft? Starting a new email replaces the draft.
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel onClick={keepOldDraft}>Keep my draft</AlertDialogCancel>
+                        <AlertDialogAction onClick={() => setDraftChoiceOpen(false)}>Start new email</AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
         </motion.form>
     );
 }

@@ -111,6 +111,7 @@ export default function TemplatesPage() {
     const [templates, setTemplates] = useState<Template[]>([]);
     const [loading, setLoading] = useState(true);
 
+    const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
     useEffect(() => {
         let cancelled = false;
         (async () => {
@@ -128,6 +129,8 @@ export default function TemplatesPage() {
                     updatedIso: t.updatedAt,
                 }));
                 setTemplates(items);
+                // Dashboard's "Create Template" links here with ?new=1.
+                if (new URLSearchParams(window.location.search).get("new")) setIsCreateDialogOpen(true);
             } catch (err) {
                 console.error("Failed to load templates", err);
             } finally {
@@ -136,7 +139,6 @@ export default function TemplatesPage() {
         })();
         return () => { cancelled = true; };
     }, []);
-    const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
     const [editingTemplate, setEditingTemplate] = useState<Template | null>(null);
     const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
     const [templateToDelete, setTemplateToDelete] = useState<Template | null>(null);
@@ -182,9 +184,12 @@ export default function TemplatesPage() {
                 });
             }
         } catch (err) {
+            // Keep the dialog open with the user's work so they can fix it.
             toast({ title: "Save failed", description: err instanceof Error ? err.message : String(err), variant: "destructive" });
+            return false;
         }
         setEditingTemplate(null);
+        return true;
     };
 
     const handleDeleteClick = (template: Template) => {
@@ -398,6 +403,7 @@ export default function TemplatesPage() {
                 onOpenChange={handleDialogClose}
                 onSubmit={handleCreateOrUpdateTemplate}
                 editTemplate={editingTemplate}
+                existingNames={templates.filter((t) => t.id !== editingTemplate?.id).map((t) => t.name)}
             />
 
             <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
@@ -419,7 +425,7 @@ export default function TemplatesPage() {
 
             {/* ─── Template Preview ─────────────────────────────────────── */}
             <Dialog open={!!previewTemplate} onOpenChange={(open) => !open && setPreviewTemplate(null)}>
-                <DialogContent className="sm:max-w-[720px] max-h-[88vh] p-0 gap-0 flex flex-col overflow-hidden">
+                <DialogContent className="sm:max-w-[720px] max-h-[88vh] p-0 gap-0 flex flex-col overflow-hidden" aria-describedby={undefined}>
                     <DialogTitle className="sr-only">
                         Preview: {previewTemplate?.name}
                     </DialogTitle>

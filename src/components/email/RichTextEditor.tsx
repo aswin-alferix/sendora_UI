@@ -164,6 +164,8 @@ function ToolbarBtn({
                     className={cn("h-7 w-7", isActive && "bg-accent text-accent-foreground")}
                     onClick={onClick}
                     onMouseDown={(e) => e.preventDefault()}
+                    aria-label={tooltip}
+                    aria-pressed={isActive}
                 >
                     {children}
                 </Button>
@@ -193,7 +195,8 @@ export function RichTextEditor({
     const editor = useEditor({
         immediatelyRender: false,
         extensions: [
-            StarterKit,
+            // StarterKit bundles Link and Underline too; turn those off so the ones below aren't registered twice.
+            StarterKit.configure({ link: false, underline: false }),
             Underline,
             TextAlign.configure({ types: ["heading", "paragraph"] }),
             TextStyle,
@@ -306,6 +309,36 @@ export function RichTextEditor({
 
     if (!editor) return null;
 
+    // Upload progress + attachment list, shared by the full and compact layouts.
+    const uploadsFooter = (
+        <>
+                {uploading > 0 && (
+                    <div className="border-t px-3 py-1.5 text-xs text-muted-foreground bg-muted/20">Uploading…</div>
+                )}
+
+                {/* Attachments */}
+                {showAttachments && attachments.length > 0 && (
+                    <div className="border-t p-2 bg-muted/20">
+                        <p className="text-xs text-muted-foreground mb-2">Attachments ({attachments.length})</p>
+                        <div className="flex flex-wrap gap-2">
+                            {attachments.map((att, i) => (
+                                <div key={i} className="flex items-center gap-2 bg-background border rounded-md px-2 py-1 text-xs">
+                                    {att.isImage && att.preview
+                                        ? <img src={att.preview} alt={att.name} className="h-8 w-8 object-cover rounded" />
+                                        : <Paperclip className="h-3 w-3 text-muted-foreground" />}
+                                    <span className="max-w-[120px] truncate" title={att.name}>{att.name}</span>
+                                    <span className="text-muted-foreground">({att.size})</span>
+                                    <button type="button" onClick={() => removeAttachment(i)} className="text-muted-foreground hover:text-destructive transition-colors">
+                                        <Trash2 className="h-3 w-3" />
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                )}
+        </>
+    );
+
     // ─── Compact toolbar (for template editor) ────────────────────────────
     if (compact) {
         return (
@@ -339,9 +372,22 @@ export function RichTextEditor({
                         <ToolbarBtn onClick={handleInsertLink} tooltip="Insert link (Ctrl+K)">
                             <LinkIcon className="h-3.5 w-3.5" />
                         </ToolbarBtn>
+                        <ToolbarBtn onClick={() => imageInputRef.current?.click()} tooltip="Insert image">
+                            <ImageIcon className="h-3.5 w-3.5" />
+                        </ToolbarBtn>
+                        {showAttachments && (
+                            <ToolbarBtn onClick={() => fileInputRef.current?.click()} tooltip="Attach file">
+                                <Paperclip className="h-3.5 w-3.5" />
+                            </ToolbarBtn>
+                        )}
+                        <span className="w-px h-4 bg-border mx-1" aria-hidden="true" />
                         <ToolbarBtn onClick={() => editor.chain().focus().unsetAllMarks().run()} tooltip="Clear formatting">
                             <span className="font-serif text-[10px] font-medium">Aa</span>
                         </ToolbarBtn>
+                        <input ref={imageInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageUpload} />
+                        {showAttachments && (
+                            <input ref={fileInputRef} type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,image/*" className="hidden" onChange={handleFileUpload} multiple />
+                        )}
                     </div>
                     {/* Native scroll (not Radix ScrollArea): its display:table wrapper stops long words from wrapping */}
                     <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
@@ -350,6 +396,7 @@ export function RichTextEditor({
                             className={cn(EDITOR_CONTENT_CLASSES, "h-full [&_.tiptap]:min-h-full")}
                         />
                     </div>
+                    <div className="shrink-0">{uploadsFooter}</div>
                 </div>
             </TooltipProvider>
         );
@@ -588,30 +635,7 @@ export function RichTextEditor({
                     />
                 </div>
 
-                {uploading > 0 && (
-                    <div className="border-t px-3 py-1.5 text-xs text-muted-foreground bg-muted/20">Uploading…</div>
-                )}
-
-                {/* Attachments */}
-                {showAttachments && attachments.length > 0 && (
-                    <div className="border-t p-2 bg-muted/20">
-                        <p className="text-xs text-muted-foreground mb-2">Attachments ({attachments.length})</p>
-                        <div className="flex flex-wrap gap-2">
-                            {attachments.map((att, i) => (
-                                <div key={i} className="flex items-center gap-2 bg-background border rounded-md px-2 py-1 text-xs">
-                                    {att.isImage && att.preview
-                                        ? <img src={att.preview} alt={att.name} className="h-8 w-8 object-cover rounded" />
-                                        : <Paperclip className="h-3 w-3 text-muted-foreground" />}
-                                    <span className="max-w-[120px] truncate" title={att.name}>{att.name}</span>
-                                    <span className="text-muted-foreground">({att.size})</span>
-                                    <button type="button" onClick={() => removeAttachment(i)} className="text-muted-foreground hover:text-destructive transition-colors">
-                                        <Trash2 className="h-3 w-3" />
-                                    </button>
-                                </div>
-                            ))}
-                        </div>
-                    </div>
-                )}
+                {uploadsFooter}
             </div>
         </TooltipProvider>
     );

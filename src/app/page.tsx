@@ -17,6 +17,7 @@ import { PlayOnceImage } from "@/components/shared/PlayOnceImage";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { backend } from "@/lib/axios";
+import { resendUrl } from "@/lib/resend";
 
 interface ApiEmail {
     id: string;
@@ -43,13 +44,14 @@ function bucketEmailsByDay(emails: ApiEmail[], days: number) {
     for (let i = days - 1; i >= 0; i--) {
         const d = new Date(now);
         d.setDate(now.getDate() - i);
-        const key = d.toISOString().slice(0, 10);
+        const key = d.toDateString();
         const label = d.toLocaleDateString([], { month: "short", day: "numeric" });
         buckets[key] = { date: label, sent: 0, failed: 0, scheduled: 0 };
     }
     emails.forEach((e) => {
         const ts = e.sentAt ?? e.scheduledAt ?? e.createdAt;
-        const key = ts.slice(0, 10);
+        // Group by the user's local day, not the UTC date in the timestamp.
+        const key = new Date(ts).toDateString();
         if (buckets[key]) {
             if (e.status === "sent") buckets[key].sent += 1;
             else if (e.status === "failed") buckets[key].failed += 1;
@@ -64,8 +66,8 @@ const RECENT_LIMIT = 5;
 
 const QUICK_ACTIONS = [
     { href: "/compose", label: "New Email", icon: Mail },
-    { href: "/templates", label: "Create Template", icon: FileText },
-    { href: "/contacts", label: "Add Contact", icon: UserPlus },
+    { href: "/templates?new=1", label: "Create Template", icon: FileText },
+    { href: "/contacts?new=1", label: "Add Contact", icon: UserPlus },
 ];
 
 const container = { hidden: { opacity: 0 }, show: { opacity: 1, transition: { staggerChildren: 0.1 } } };
@@ -205,9 +207,9 @@ export default function Dashboard() {
                             labelStyle={{ color: "hsl(var(--foreground))", fontWeight: 600, marginBottom: 4 }}
                         />
                         <Legend wrapperStyle={{ fontSize: 12, paddingTop: 16 }} />
-                        <Area type="monotone" dataKey="sent" name="Sent" stroke="hsl(217 91% 60%)" strokeWidth={2} fill="url(#colorSent)" />
-                        <Area type="monotone" dataKey="scheduled" name="Scheduled" stroke="hsl(38 92% 50%)" strokeWidth={2} fill="url(#colorScheduled)" />
-                        <Area type="monotone" dataKey="failed" name="Failed" stroke="hsl(0 84% 60%)" strokeWidth={2} fill="url(#colorFailed)" />
+                        <Area type="linear" dataKey="sent" name="Sent" stroke="hsl(217 91% 60%)" strokeWidth={2} fill="url(#colorSent)" />
+                        <Area type="linear" dataKey="scheduled" name="Scheduled" stroke="hsl(38 92% 50%)" strokeWidth={2} fill="url(#colorScheduled)" />
+                        <Area type="linear" dataKey="failed" name="Failed" stroke="hsl(0 84% 60%)" strokeWidth={2} fill="url(#colorFailed)" />
                     </AreaChart>
                 </ResponsiveContainer>
             </motion.div>
@@ -249,7 +251,13 @@ export default function Dashboard() {
                                         key={email.id}
                                         {...email}
                                         onView={(id) => router.push(`/sent/${id}`)}
-                                        onResend={() => router.push("/compose")}
+                                        onResend={async (id) => {
+                                            try {
+                                                router.push(await resendUrl(id));
+                                            } catch {
+                                                router.push("/compose");
+                                            }
+                                        }}
                                     />
                                 ))
                             )}
@@ -291,7 +299,7 @@ export default function Dashboard() {
                         <p className="text-3xl font-bold mb-1 tabular-nums tracking-tight">{loading ? "—" : stats.scheduled}</p>
                         <p className="text-primary-foreground/80 text-sm">Emails scheduled for delivery</p>
                         <Button variant="secondary" size="sm" className="mt-4 rounded-lg bg-primary-foreground/20 hover:bg-primary-foreground/30 text-primary-foreground border-0" asChild>
-                            <Link href="/history">View Schedule</Link>
+                            <Link href="/history?status=scheduled">View Schedule</Link>
                         </Button>
                     </div>
                 </motion.div>

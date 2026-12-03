@@ -17,6 +17,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { backend } from "@/lib/axios";
+import { resendUrl } from "@/lib/resend";
 
 type SentStatus = "sent" | "pending" | "failed";
 
@@ -33,7 +34,7 @@ interface SentEmail {
 
 const STATUS: Record<SentStatus, { label: string; tone: StatusTone }> = {
     sent: { label: "Sent", tone: "success" },
-    pending: { label: "Pending", tone: "warning" },
+    pending: { label: "Scheduled", tone: "warning" },
     failed: { label: "Failed", tone: "destructive" },
 };
 
@@ -44,7 +45,7 @@ function relativeDate(d: Date): string {
     const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     if (d.toDateString() === now.toDateString()) return `Today, ${time}`;
     if (d.toDateString() === yesterday.toDateString()) return `Yesterday, ${time}`;
-    return d.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+    return `${d.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}, ${time}`;
 }
 
 function csvCell(value: string) {
@@ -62,7 +63,7 @@ export default function SentPage() {
         let cancelled = false;
         (async () => {
             try {
-                const { data } = await backend.get("/api/emails");
+                const { data } = await backend.get("/api/emails", { params: { limit: 500 } });
                 if (cancelled) return;
                 const items: SentEmail[] = (data.items ?? []).map(
                     (e: { id: string; to: string[]; subject: string; status: string; createdAt: string; sentAt?: string; scheduledAt?: string }) => {
@@ -96,9 +97,13 @@ export default function SentPage() {
 
     const handleView = (id: string) => router.push(`/sent/${id}`);
 
-    const handleResend = (email: SentEmail) => {
-        router.push(`/compose?to=${encodeURIComponent(email.to)}`);
-        toast({ title: "Compose opened", description: `Pre-filled to ${email.to}` });
+    /** Opens Compose with the failed email's recipients, subject and body. */
+    const handleResend = async (email: SentEmail) => {
+        try {
+            router.push(await resendUrl(email.id));
+        } catch (err) {
+            toast({ title: "Couldn't open Compose", description: err instanceof Error ? err.message : String(err), variant: "destructive" });
+        }
     };
 
     /** Exports the selected rows, or everything matching the status filter when nothing is selected. */
@@ -179,6 +184,7 @@ export default function SentPage() {
                 itemLabel="emails"
                 initialSort={{ id: "date", desc: true }}
                 getSearchText={(e) => `${e.to} ${e.subject}`}
+                onRowClick={(e) => handleView(e.id)}
                 searchPlaceholder="Search by recipient or subject…"
                 filters={
                     <Select value={statusFilter} onValueChange={setStatusFilter}>
@@ -189,7 +195,7 @@ export default function SentPage() {
                         <SelectContent>
                             <SelectItem value="all">All Status</SelectItem>
                             <SelectItem value="sent">Sent</SelectItem>
-                            <SelectItem value="pending">Pending</SelectItem>
+                            <SelectItem value="pending">Scheduled</SelectItem>
                             <SelectItem value="failed">Failed</SelectItem>
                         </SelectContent>
                     </Select>

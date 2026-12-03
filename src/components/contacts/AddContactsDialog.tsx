@@ -141,7 +141,6 @@ export function AddContactsDialog({ open, onOpenChange, onSubmit, roleOptions, g
         for (const r of filledRows) {
             const e: RowErrors = {};
             if (!r.name.trim()) e.name = "Required";
-            if (!r.company.trim()) e.company = "Required";
             const email = r.email.trim();
             const lower = email.toLowerCase();
             if (!email) e.email = "Required";
@@ -158,7 +157,7 @@ export function AddContactsDialog({ open, onOpenChange, onSubmit, roleOptions, g
     const handleSave = async () => {
         setFailedNote(null);
         if (filledRows.length === 0) {
-            setErrors({ [rows[0].key]: { name: "Required", email: "Required", company: "Required" } });
+            setErrors({ [rows[0].key]: { name: "Required", email: "Required" } });
             return;
         }
         if (!validate()) return;
@@ -270,9 +269,7 @@ export function AddContactsDialog({ open, onOpenChange, onSubmit, roleOptions, g
                             <span>
                                 Email <span className="text-destructive">*</span>
                             </span>
-                            <span>
-                                Company <span className="text-destructive">*</span>
-                            </span>
+                            <span>Company</span>
                             <span>Role</span>
                             <span className="sr-only">Remove</span>
                         </div>
