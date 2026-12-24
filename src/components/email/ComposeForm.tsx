@@ -29,7 +29,7 @@ import { RichTextEditor, type Attachment } from "@/components/email/RichTextEdit
 import { TemplatePicker, type ComposeTemplate } from "@/components/email/TemplatePicker";
 import { SchedulePicker } from "@/components/email/SchedulePicker";
 import { RecipientInput, useHydrated, isRecipientDrag, readRecipientDrag, type RecipientContact } from "@/components/email/RecipientInput";
-import { MAIL_CONFIG_STORAGE_KEY, type MailConfigState } from "@/components/settings/MailProviderConfig";
+import { MAIL_CONFIG_STORAGE_KEY, effectiveProvider, type MailConfigState } from "@/components/settings/MailProviderConfig";
 import { AUTO_PLACEHOLDER_KEYS, extractPlaceholders } from "@/lib/mail/substitute";
 import { apiErrorMessage } from "@/contexts/AuthContext";
 import { formatBytes, type UploadedFile } from "@/lib/files";
@@ -110,7 +110,7 @@ function subscribeStorage(cb: () => void) {
     return () => window.removeEventListener("storage", cb);
 }
 
-/** Sender name/email saved in Settings → Mail (null until set, and during SSR). */
+/** Sender name/email saved in Settings → Email (null until set, and during SSR). */
 function useSender(): { name: string; email: string } | null {
     const snap = useSyncExternalStore(subscribeStorage, readSenderSnapshot, () => "");
     return useMemo(() => (snap ? (JSON.parse(snap) as { name: string; email: string }) : null), [snap]);
@@ -266,7 +266,7 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
         if (!stored) {
             toast({
                 title: "Mail provider not configured",
-                description: "Set one up in Settings → Mail before sending.",
+                description: "Set one up in Settings → Email before sending.",
                 variant: "destructive",
             });
             return;
@@ -278,7 +278,7 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
         } catch {
             toast({
                 title: "Mail config is corrupted",
-                description: "Re-save your provider in Settings → Mail.",
+                description: "Re-save your provider in Settings → Email.",
                 variant: "destructive",
             });
             return;
@@ -287,7 +287,7 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
         if (!config.fromEmail || !config.fromName) {
             toast({
                 title: "Sender details missing",
-                description: "Add a sender name and email in Settings → Mail.",
+                description: "Add a sender name and email in Settings → Email.",
                 variant: "destructive",
             });
             return;
@@ -311,7 +311,7 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
         }
 
         const payload: Record<string, unknown> = {
-            provider: config.provider,
+            provider: effectiveProvider(config.provider),
             fromName: config.fromName,
             fromEmail: config.fromEmail,
             to: splitList(data.to) ?? [],
@@ -325,7 +325,7 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
             attachmentIds: attachments.flatMap((a) => (a.id ? [a.id] : [])),
         };
 
-        // Provider API keys are saved on the server (Settings → Mail); the API adds them.
+        // Provider API keys are saved on the server (Settings → Email); the API adds them.
 
         try {
             const res = await backend.post("/api/send", payload, anyStatus);
@@ -518,7 +518,7 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
                             {sender.email}
                         </span>
                     ) : (
-                        <Link href="/settings?tab=mail" className="truncate text-primary hover:underline">
+                        <Link href="/settings?tab=email" className="truncate text-primary hover:underline">
                             Set up a sender in Settings
                         </Link>
                     )}

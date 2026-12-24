@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { User, X } from "lucide-react";
+import { User } from "lucide-react";
 import {
     Dialog,
     DialogContent,
@@ -16,7 +16,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Checkbox } from "@/components/ui/checkbox";
+import { MultiSelect } from "@/components/shared/MultiSelect";
 import {
     Select,
     SelectContent,
@@ -64,7 +64,7 @@ export const ContactDialog = ({
 }: ContactDialogProps) => {
     const isEditMode = !!editContact;
 
-    const { register, handleSubmit, control, reset, watch, setValue, formState: { errors } } = useForm<FormData>({
+    const { register, handleSubmit, control, reset, watch, setValue, formState: { errors, isDirty, isSubmitting } } = useForm<FormData>({
         resolver: zodResolver(schema),
         defaultValues: {
             name: "",
@@ -91,15 +91,9 @@ export const ContactDialog = ({
 
     const selectedGroups = watch("groups");
 
-    const handleGroupToggle = (group: string, checked: boolean) => {
-        if (checked) {
-            setValue("groups", [...selectedGroups, group]);
-        } else {
-            setValue("groups", selectedGroups.filter((g) => g !== group));
-        }
-    };
-
     const onFormSubmit = async (data: FormData) => {
+        // Nothing changed — don't hit the API.
+        if (isEditMode && !isDirty) return;
         const saved = await onSubmit({ id: editContact?.id, ...data, company: data.company.trim() });
         if (saved !== false) onOpenChange(false);
     };
@@ -162,40 +156,27 @@ export const ContactDialog = ({
                     </div>
 
                     <div className="space-y-1.5">
-                        <Label>Groups</Label>
-                        {selectedGroups.length > 0 && (
-                            <div className="flex flex-wrap gap-2 mb-2">
-                                {selectedGroups.map((group) => (
-                                    <span key={group} className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-primary/20 text-primary">
-                                        {group}
-                                        <button type="button" onClick={() => handleGroupToggle(group, false)} className="hover:bg-primary/30 rounded-full p-0.5">
-                                            <X className="w-3 h-3" />
-                                        </button>
-                                    </span>
-                                ))}
-                            </div>
-                        )}
+                        <Label htmlFor="contact-groups">Groups</Label>
                         {groupOptions.length > 0 ? (
-                            <div className="border border-border rounded-lg p-3 max-h-[150px] overflow-y-auto space-y-2">
-                                {groupOptions.map((group) => (
-                                    <div key={group} className="flex items-center gap-2">
-                                        <Checkbox
-                                            id={`grp-${group}`}
-                                            checked={selectedGroups.includes(group)}
-                                            onCheckedChange={(c) => handleGroupToggle(group, c as boolean)}
-                                        />
-                                        <label htmlFor={`grp-${group}`} className="text-sm cursor-pointer">{group}</label>
-                                    </div>
-                                ))}
-                            </div>
+                            <MultiSelect
+                                id="contact-groups"
+                                options={groupOptions}
+                                value={selectedGroups}
+                                onChange={(next) => setValue("groups", next, { shouldDirty: true })}
+                                placeholder="Select groups"
+                                searchPlaceholder="Search groups…"
+                                emptyText="No groups match"
+                            />
                         ) : (
-                            <p className="text-sm text-muted-foreground">No groups available. Create groups from the Manage Groups button.</p>
+                            <p className="text-sm text-muted-foreground">No groups available. Create them from Manage → Groups.</p>
                         )}
                     </div>
 
                     <DialogFooter className="pt-4">
                         <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-                        <Button type="submit">{isEditMode ? "Save Changes" : "Add Contact"}</Button>
+                        <Button type="submit" disabled={isSubmitting || (isEditMode && !isDirty)}>
+                            {isEditMode ? "Save Changes" : "Add Contact"}
+                        </Button>
                     </DialogFooter>
                 </form>
             </DialogContent>

@@ -24,6 +24,10 @@ export interface AuthUser {
     firstName: string;
     lastName: string;
     company?: string;
+    /** "YYYY-MM-DD", entered by the user in Settings → Profile. */
+    dateOfBirth?: string | null;
+    /** Date of joining (work anniversary), "YYYY-MM-DD". */
+    dateOfJoining?: string | null;
     hasPassword: boolean;
     mailbox: { connected: boolean; email: string | null; status: string | null };
 }
@@ -34,6 +38,8 @@ interface ApiUser {
     name: string;
     hasPassword: boolean;
     mailbox: AuthUser["mailbox"];
+    dateOfBirth?: string | null;
+    dateOfJoining?: string | null;
 }
 
 interface AuthContextValue {

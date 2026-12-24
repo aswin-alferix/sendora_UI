@@ -18,10 +18,12 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { backend } from "@/lib/axios";
 import { resendUrl } from "@/lib/resend";
+import { statusGroup } from "@/lib/email-status";
 
 interface ApiEmail {
     id: string;
-    status: "sent" | "scheduled" | "failed";
+    /** Any delivery state; counted by bucket via statusGroup(). */
+    status: string;
     to: string[];
     subject: string;
     sentAt?: string;
@@ -53,12 +55,16 @@ function bucketEmailsByDay(emails: ApiEmail[], days: number) {
         // Group by the user's local day, not the UTC date in the timestamp.
         const key = new Date(ts).toDateString();
         if (buckets[key]) {
-            if (e.status === "sent") buckets[key].sent += 1;
-            else if (e.status === "failed") buckets[key].failed += 1;
-            else if (e.status === "scheduled") buckets[key].scheduled += 1;
+            buckets[key][statusGroup(e.status)] += 1;
         }
     });
     return Object.values(buckets);
+}
+
+/** Recent Emails rows show the bucket: delivered/delayed read as Sent, bounced as Failed. */
+function rowStatus(raw: string): "sent" | "pending" | "failed" {
+    const group = statusGroup(raw);
+    return group === "scheduled" ? "pending" : group;
 }
 
 /** Rows shown in "Recent Emails"; "View all" appears only when there are more. */
@@ -86,7 +92,7 @@ export default function Dashboard() {
                 const { data } = await backend.get("/api/emails?limit=500");
                 if (!cancelled) setEmails(data.items ?? []);
             } catch (err) {
-                console.error("Failed to load emails", err);
+                console.warn("Failed to load emails", err);
             } finally {
                 if (!cancelled) setLoading(false);
             }
@@ -98,9 +104,9 @@ export default function Dashboard() {
     const chartData = useMemo(() => bucketEmailsByDay(emails, days), [emails, days]);
 
     const stats = useMemo(() => {
-        const sent = emails.filter((e) => e.status === "sent").length;
-        const failed = emails.filter((e) => e.status === "failed").length;
-        const scheduled = emails.filter((e) => e.status === "scheduled").length;
+        const sent = emails.filter((e) => statusGroup(e.status) === "sent").length;
+        const failed = emails.filter((e) => statusGroup(e.status) === "failed").length;
+        const scheduled = emails.filter((e) => statusGroup(e.status) === "scheduled").length;
         const total = sent + failed;
         const deliveryRate = total > 0 ? `${((sent / total) * 100).toFixed(1)}%` : "—";
         return { sent, failed, scheduled, deliveryRate };
@@ -112,10 +118,7 @@ export default function Dashboard() {
                 id: e.id,
                 to: e.to.join(", "),
                 subject: e.subject,
-                status:
-                    e.status === "scheduled"
-                        ? ("pending" as const)
-                        : (e.status as "sent" | "failed"),
+                status: rowStatus(e.status),
                 date: relativeTime(e.sentAt ?? e.scheduledAt ?? e.createdAt),
             })),
         [emails]

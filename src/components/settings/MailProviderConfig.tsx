@@ -38,7 +38,7 @@ export interface MailConfigState {
 export const MAIL_CONFIG_STORAGE_KEY = "sendora_mail_config";
 
 const defaultConfig: MailConfigState = {
-    provider: "resend",
+    provider: "graph",
     fromName: "",
     fromEmail: "",
 };
@@ -118,6 +118,18 @@ const providers: Array<{
     },
 ];
 
+/**
+ * Providers offered right now. Only Microsoft 365 for the moment; add "resend" /
+ * "sendgrid" back here to show them again (their setup UI is still below).
+ */
+const ENABLED_PROVIDERS: ProviderId[] = ["graph"];
+
+/** The provider to actually send with: a saved provider that's hidden now falls back to Microsoft 365. */
+export function effectiveProvider(provider: ProviderId | undefined): ProviderId {
+    return provider && ENABLED_PROVIDERS.includes(provider) ? provider : ENABLED_PROVIDERS[0];
+}
+const visibleProviders = providers.filter((p) => ENABLED_PROVIDERS.includes(p.id));
+
 // ─── Component ────────────────────────────────────────────────────────────
 
 export function MailProviderConfig() {
@@ -126,6 +138,8 @@ export function MailProviderConfig() {
     const [keyInputs, setKeyInputs] = useState<Record<KeyProvider, string>>({ resend: "", sendgrid: "" });
     const [savedKeys, setSavedKeys] = useState<KeyStatus>(NO_KEYS);
     const [hydrated, setHydrated] = useState(false);
+    /** The config as last saved — Save stays disabled until something differs from it. */
+    const [savedSnapshot, setSavedSnapshot] = useState("");
     const [testing, setTesting] = useState(false);
     const [saving, setSaving] = useState(false);
     const [testResult, setTestResult] = useState<
@@ -146,10 +160,13 @@ export function MailProviderConfig() {
                 ...defaultConfig,
                 ...(stored as Partial<MailConfigState>),
             };
-            // AWS SES isn't available yet.
-            if (next.provider === "ses") next.provider = "resend";
+            // A provider that's hidden now (e.g. an older Resend setup) switches to the first offered one,
+            // and is saved straight away so Compose / Bulk Send stop using the hidden provider too.
+            const switched = !ENABLED_PROVIDERS.includes(next.provider);
+            if (switched) next.provider = ENABLED_PROVIDERS[0];
             try {
-                if (await migrateStoredKeys(stored)) {
+                const migrated = await migrateStoredKeys(stored);
+                if (switched || migrated) {
                     localStorage.setItem(MAIL_CONFIG_STORAGE_KEY, JSON.stringify(toStoredConfig(next)));
                 }
                 const { data } = await backend.get<KeyStatus>("/api/mail/credentials");
@@ -159,6 +176,7 @@ export function MailProviderConfig() {
             }
             if (cancelled) return;
             setConfig(toStoredConfig(next));
+            setSavedSnapshot(JSON.stringify(toStoredConfig(next)));
             setHydrated(true);
         })();
         return () => {
@@ -178,6 +196,9 @@ export function MailProviderConfig() {
 
     const activeKeyProvider: KeyProvider | null =
         config.provider === "resend" || config.provider === "sendgrid" ? config.provider : null;
+    const isDirty =
+        JSON.stringify(toStoredConfig(config)) !== savedSnapshot ||
+        (activeKeyProvider !== null && keyInputs[activeKeyProvider].trim() !== "");
 
     const activeProvider = useMemo(
         () => providers.find((p) => p.id === config.provider)!,
@@ -239,6 +260,7 @@ export function MailProviderConfig() {
     };
 
     const handleSave = async () => {
+        if (!isDirty) return;
         const error = validate(true);
         if (error) {
             toast({ title: "Missing details", description: error, variant: "destructive" });
@@ -255,7 +277,9 @@ export function MailProviderConfig() {
                 setSavedKeys({ ...NO_KEYS, ...data });
                 setKeyInputs((prev) => ({ ...prev, [activeKeyProvider]: "" }));
             }
-            localStorage.setItem(MAIL_CONFIG_STORAGE_KEY, JSON.stringify(toStoredConfig(config)));
+            const snapshot = JSON.stringify(toStoredConfig(config));
+            localStorage.setItem(MAIL_CONFIG_STORAGE_KEY, snapshot);
+            setSavedSnapshot(snapshot);
             toast({
                 title: "Configuration saved",
                 description: `${activeProvider.name} is now your active mail provider.`,
@@ -275,17 +299,27 @@ export function MailProviderConfig() {
     return (
         <div className="space-y-7">
             {/* Header */}
-            <div>
-                <h3 className="text-base font-semibold mb-1">Mail Provider</h3>
-                <p className="text-body-sm text-muted-foreground">
-                    Choose how Sendora sends outgoing email. API keys are stored securely on the server,
-                    not in your browser.
-                </p>
+            <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                    <Send className="h-5 w-5" />
+                </div>
+                <div>
+                    <h3 className="text-base font-semibold">Mail Provider</h3>
+                    <p className="text-body-sm text-muted-foreground">
+                        Choose how Sendora sends outgoing email. API keys are stored securely on the server,
+                        not in your browser.
+                    </p>
+                </div>
             </div>
 
             {/* Provider picker */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                {providers.map((p) => {
+            <div
+                className={cn(
+                    "grid gap-3",
+                    visibleProviders.length === 1 ? "grid-cols-1 sm:max-w-sm" : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-4"
+                )}
+            >
+                {visibleProviders.map((p) => {
                     const Icon = p.icon;
                     const selected = config.provider === p.id;
                     return (
@@ -471,7 +505,7 @@ export function MailProviderConfig() {
                                 <>Test Connection</>
                             )}
                         </Button>
-                        <Button type="button" onClick={handleSave} disabled={saving || testing}>
+                        <Button type="button" onClick={handleSave} disabled={saving || testing || !isDirty}>
                             {saving ? (
                                 <>
                                     <Loader2 className="w-4 h-4 animate-spin" />

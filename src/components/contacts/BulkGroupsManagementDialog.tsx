@@ -90,7 +90,7 @@ export const BulkGroupsManagementDialog = ({
     };
 
     const handleSaveEdit = () => {
-        if (editingGroup && editName.trim()) {
+        if (editingGroup && editName.trim() && editName.trim() !== editingGroup.name) {
             onEditGroup(editingGroup.id, editName.trim());
             setEditingGroup(null);
             setEditName("");
@@ -214,7 +214,7 @@ export const BulkGroupsManagementDialog = ({
                     <AlertDialogHeader>
                         <AlertDialogTitle>Delete Group</AlertDialogTitle>
                         <AlertDialogDescription>
-                            Are you sure you want to delete the "{groupToDelete?.name}" group?
+                            Are you sure you want to delete the &quot;{groupToDelete?.name}&quot; group?
                             Contacts will be removed from this group but not deleted.
                         </AlertDialogDescription>
                     </AlertDialogHeader>

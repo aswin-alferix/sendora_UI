@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { ChevronRight, Search, SlidersHorizontal, X, type LucideIcon } from "lucide-react";
+import { ChevronRight, Search, Settings2, SlidersHorizontal, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -24,6 +24,8 @@ export interface FilterCategory {
     options: FilterOption[];
     selected: Set<string>;
     onChange: (next: Set<string>) => void;
+    /** Optional "Manage" link in the values header (e.g. edit the list of roles). */
+    onManage?: () => void;
 }
 
 /** Above this many options the value list gets its own search box. */
@@ -131,6 +133,20 @@ export function FilterMenu({ categories, onClearAll }: { categories: FilterCateg
                             <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                                 {active?.label}
                             </span>
+                            <div className="flex items-center gap-3">
+                            {active?.onManage && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setOpen(false);
+                                        active.onManage!();
+                                    }}
+                                    className="flex items-center gap-1 text-[11px] font-semibold text-muted-foreground hover:text-foreground"
+                                >
+                                    <Settings2 className="h-3 w-3" />
+                                    Manage
+                                </button>
+                            )}
                             {active && active.selected.size > 0 && (
                                 <button
                                     type="button"
@@ -140,6 +156,7 @@ export function FilterMenu({ categories, onClearAll }: { categories: FilterCateg
                                     Clear
                                 </button>
                             )}
+                            </div>
                         </div>
                         {active && active.options.length > SEARCH_THRESHOLD && (
                             <div className="relative border-b border-border px-2 py-1.5">

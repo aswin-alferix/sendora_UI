@@ -65,8 +65,10 @@ export const RolesManagementDialog = ({
         setEditName(role.name);
     };
 
+    const roleRenameReady = !!editingRole && !!editName.trim() && editName.trim() !== editingRole.name;
+
     const handleSaveEdit = () => {
-        if (editingRole && editName.trim()) {
+        if (editingRole && roleRenameReady) {
             onEditRole(editingRole.id, editName.trim());
             setEditingRole(null);
             setEditName("");
@@ -152,7 +154,7 @@ export const RolesManagementDialog = ({
                                                         autoFocus
                                                         className="h-8"
                                                     />
-                                                    <Button size="sm" onClick={handleSaveEdit}>
+                                                    <Button size="sm" onClick={handleSaveEdit} disabled={!roleRenameReady}>
                                                         Save
                                                     </Button>
                                                     <Button size="sm" variant="outline" onClick={handleCancelEdit}>
@@ -204,7 +206,7 @@ export const RolesManagementDialog = ({
                     <AlertDialogHeader>
                         <AlertDialogTitle>Delete Role</AlertDialogTitle>
                         <AlertDialogDescription>
-                            Are you sure you want to delete the "{roleToDelete?.name}" role?
+                            Are you sure you want to delete the &quot;{roleToDelete?.name}&quot; role?
                             {getRoleContactCount(roleToDelete?.name || "") > 0 && (
                                 <> Its contacts will move to the Others role.</>
                             )}

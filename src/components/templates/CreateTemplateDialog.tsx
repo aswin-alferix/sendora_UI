@@ -231,7 +231,7 @@ export const CreateTemplateDialog = ({
 
     const handleSubmit = async (e?: React.FormEvent) => {
         e?.preventDefault();
-        if (!isValid || saving) return;
+        if (!isValid || saving || (isEditMode && !isDirty)) return;
         setSaving(true);
         const saved = await onSubmit({
             id: editTemplate?.id,
@@ -356,7 +356,12 @@ export const CreateTemplateDialog = ({
                     {/* ─── Footer ─────────────────────────────────── */}
                     <div className="flex items-center justify-between gap-3 px-6 py-3.5 border-t border-border bg-muted/30">
                         <div className="flex items-center gap-2 text-xs text-muted-foreground min-w-0">
-                            {isValid ? (
+                            {isValid && isEditMode && !isDirty ? (
+                                <>
+                                    <Info className="w-3.5 h-3.5 shrink-0" />
+                                    <span className="truncate">No changes yet</span>
+                                </>
+                            ) : isValid ? (
                                 <>
                                     <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
                                     <span className="truncate">
@@ -374,7 +379,7 @@ export const CreateTemplateDialog = ({
                             <Button type="button" variant="outline" onClick={requestClose}>
                                 Cancel
                             </Button>
-                            <Button type="submit" disabled={!isValid || saving}>
+                            <Button type="submit" disabled={!isValid || saving || (isEditMode && !isDirty)}>
                                 {isEditMode ? "Save Changes" : "Create Template"}
                             </Button>
                         </div>

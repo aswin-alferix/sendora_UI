@@ -1,10 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { Mail, Building2, UserCircle, Tags, BarChart2, Edit2, X } from "lucide-react";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Mail, Building2, UserCircle, Tags, BarChart2, Edit2 } from "lucide-react";
+import { GroupTag, PersonAvatar, RoleTag } from "@/components/shared/Identity";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import {
     Sheet,
@@ -29,23 +28,6 @@ interface ContactDetailDrawerProps {
     onEdit: (contact: Contact) => void;
 }
 
-function getInitials(name: string) {
-    return name.split(" ").map((n) => n[0]).join("").toUpperCase().slice(0, 2);
-}
-
-function getAvatarColor(name: string) {
-    const colors = [
-        "bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300",
-        "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300",
-        "bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300",
-        "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300",
-        "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300",
-        "bg-cyan-100 text-cyan-700 dark:bg-cyan-900/40 dark:text-cyan-300",
-    ];
-    let hash = 0;
-    for (let i = 0; i < name.length; i++) hash = name.charCodeAt(i) + ((hash << 5) - hash);
-    return colors[Math.abs(hash) % colors.length];
-}
 
 export function ContactDetailDrawer({ contact, onClose, onEdit }: ContactDetailDrawerProps) {
     const router = useRouter();
@@ -61,21 +43,12 @@ export function ContactDetailDrawer({ contact, onClose, onEdit }: ContactDetailD
         <Sheet open={!!contact} onOpenChange={(open) => !open && onClose()}>
             <SheetContent className="w-full sm:max-w-md flex flex-col">
                 <SheetHeader className="pb-0">
-                    <div className="flex items-start justify-between">
-                        <SheetTitle className="sr-only">Contact Details</SheetTitle>
-                        <button onClick={onClose} className="rounded-full p-1.5 hover:bg-muted transition-colors" aria-label="Close">
-                            <X className="h-4 w-4" />
-                        </button>
-                    </div>
+                    <SheetTitle className="sr-only">Contact Details</SheetTitle>
                 </SheetHeader>
 
                 {/* Avatar + name */}
                 <div className="flex flex-col items-center gap-3 py-6">
-                    <Avatar className={`h-20 w-20 text-2xl font-semibold ${getAvatarColor(contact.name)}`}>
-                        <AvatarFallback className={getAvatarColor(contact.name)}>
-                            {getInitials(contact.name)}
-                        </AvatarFallback>
-                    </Avatar>
+                    <PersonAvatar name={contact.name} seed={contact.email} className="h-20 w-20 text-2xl" />
                     <div className="text-center">
                         <h2 className="text-base font-semibold">{contact.name}</h2>
                         <p className="text-body-sm text-muted-foreground">{contact.email}</p>
@@ -112,7 +85,7 @@ export function ContactDetailDrawer({ contact, onClose, onEdit }: ContactDetailD
                         </div>
                         <div>
                             <p className="text-xs text-muted-foreground mb-0.5">Role</p>
-                            <p className="text-sm font-medium">{contact.role}</p>
+                            {contact.role ? <RoleTag role={contact.role} /> : <p className="text-sm text-muted-foreground">—</p>}
                         </div>
                     </div>
 
@@ -135,7 +108,7 @@ export function ContactDetailDrawer({ contact, onClose, onEdit }: ContactDetailD
                                 <p className="text-xs text-muted-foreground mb-1.5">Groups</p>
                                 <div className="flex flex-wrap gap-1.5">
                                     {contact.groups.map((g) => (
-                                        <Badge key={g} variant="secondary" className="text-xs">{g}</Badge>
+                                        <GroupTag key={g} group={g} />
                                     ))}
                                 </div>
                             </div>

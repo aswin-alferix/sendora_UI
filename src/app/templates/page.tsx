@@ -132,7 +132,7 @@ export default function TemplatesPage() {
                 // Dashboard's "Create Template" links here with ?new=1.
                 if (new URLSearchParams(window.location.search).get("new")) setIsCreateDialogOpen(true);
             } catch (err) {
-                console.error("Failed to load templates", err);
+                console.warn("Failed to load templates", err);
             } finally {
                 if (!cancelled) setLoading(false);
             }
@@ -459,7 +459,7 @@ export default function TemplatesPage() {
                                             <p className="text-sm font-semibold leading-tight truncate text-foreground">
                                                 {mailConfig?.fromName || (
                                                     <span className="text-muted-foreground/60 font-normal italic">
-                                                        Set sender name in Settings → Mail
+                                                        Set sender name in Settings → Email
                                                     </span>
                                                 )}
                                             </p>

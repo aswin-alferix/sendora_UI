@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { usePathname } from "next/navigation";
 import { Sidebar, SIDEBAR_EXPANDED_WIDTH, SIDEBAR_RAIL_WIDTH } from "./Sidebar";
 import { TopBar } from "./TopBar";
+import { ApiStatusBanner } from "./ApiStatusBanner";
 import { useIsMobile } from "@/hooks/useMediaQuery";
 
 const AUTH_ROUTES = ["/login"];
@@ -68,6 +69,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                 className="min-h-screen pt-16 transition-[margin] duration-200 ease-in-out"
                 style={{ marginLeft: mainOffset }}
             >
+                <ApiStatusBanner />
                 {children}
             </main>
         </div>
