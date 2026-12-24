@@ -7,6 +7,7 @@ import TextAlign from "@tiptap/extension-text-align";
 import Color from "@tiptap/extension-color";
 import { TextStyle } from "@tiptap/extension-text-style";
 import Link from "@tiptap/extension-link";
+import { dataUrlToBlob, formatBytes, uploadFile } from "@/lib/files";
 import ImageBase from "@tiptap/extension-image";
 
 // Add width/height attributes so we can resize images in the editor + preserve
@@ -36,7 +37,7 @@ import { TableRow } from "@tiptap/extension-table-row";
 import { TableHeader } from "@tiptap/extension-table-header";
 import { TableCell } from "@tiptap/extension-table-cell";
 import { PlaceholderHighlight } from "@/lib/editor/placeholder-highlight";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
     Bold, Italic, Underline as UnderlineIcon, Strikethrough,
     AlignLeft, AlignCenter, AlignRight,
@@ -46,7 +47,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import {
     Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
 } from "@/components/ui/tooltip";
@@ -54,6 +54,12 @@ import {
     Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+
+/** Shared classes for the editable area: placeholder text + wrap long words/URLs instead of overflowing. */
+const EDITOR_CONTENT_CLASSES =
+    "[&_.tiptap]:outline-none [&_.tiptap]:[overflow-wrap:anywhere] " +
+    "[&_.tiptap_p.is-empty::before]:text-muted-foreground/50 [&_.tiptap_p.is-empty::before]:content-[attr(data-placeholder)] " +
+    "[&_.tiptap_p.is-empty::before]:pointer-events-none [&_.tiptap_p.is-empty::before]:float-left [&_.tiptap_p.is-empty::before]:h-0";
 
 const textColors = [
     { name: "Black", value: "#000000" },
@@ -82,6 +88,8 @@ export interface Attachment {
     type: string;
     isImage?: boolean;
     preview?: string;
+    /** Server file id (POST /api/files); only uploaded files are sent with the email. */
+    id?: string;
 }
 
 interface RichTextEditorProps {
@@ -97,6 +105,8 @@ interface RichTextEditorProps {
     onReady?: (editor: Editor) => void;
     /** Compact mode: thin single-row toolbar with only the essentials (bold/italic/lists/link). */
     compact?: boolean;
+    /** Grow to fill the parent (a flex column); the writing area takes all spare height. */
+    fill?: boolean;
 }
 
 /**
@@ -154,6 +164,8 @@ function ToolbarBtn({
                     className={cn("h-7 w-7", isActive && "bg-accent text-accent-foreground")}
                     onClick={onClick}
                     onMouseDown={(e) => e.preventDefault()}
+                    aria-label={tooltip}
+                    aria-pressed={isActive}
                 >
                     {children}
                 </Button>
@@ -174,14 +186,17 @@ export function RichTextEditor({
     onInsertSignature,
     onReady,
     compact = false,
+    fill = false,
 }: RichTextEditorProps) {
     const imageInputRef = useRef<HTMLInputElement>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const [uploading, setUploading] = useState(0);
 
     const editor = useEditor({
         immediatelyRender: false,
         extensions: [
-            StarterKit,
+            // StarterKit bundles Link and Underline too; turn those off so the ones below aren't registered twice.
+            StarterKit.configure({ link: false, underline: false }),
             Underline,
             TextAlign.configure({ types: ["heading", "paragraph"] }),
             TextStyle,
@@ -200,7 +215,7 @@ export function RichTextEditor({
         content,
         editorProps: {
             attributes: {
-                class: `outline-none p-3 text-sm min-h-[${minHeight}] prose prose-sm dark:prose-invert max-w-none`,
+                class: "outline-none px-4 py-3 text-sm prose prose-sm dark:prose-invert max-w-none",
                 "data-placeholder": placeholder,
             },
             handleDOMEvents: {
@@ -241,31 +256,51 @@ export function RichTextEditor({
         if (!file.type.startsWith("image/")) return;
         if (file.size > 5 * 1024 * 1024) { alert("Image must be under 5MB."); return; }
 
+        setUploading((n) => n + 1);
         try {
-            // Resize + compress so the base64 doesn't bloat the saved HTML.
+            // Resize + compress, then store it on the server. The body keeps a short
+            // /api/files URL; at send time it's attached inline so recipients see it.
             // A 4000×3000 phone photo (~3MB) becomes ~120KB after this pass.
             const compressedSrc = await compressImage(file, 1200, 0.85);
-            editor.chain().focus().setImage({ src: compressedSrc, width: 200 } as { src: string }).run();
+            const blob = await dataUrlToBlob(compressedSrc);
+            const uploaded = await uploadFile(blob, file.name);
+            editor.chain().focus().setImage({ src: uploaded.url, width: 200 } as { src: string }).run();
         } catch (err) {
-            console.error("Image processing failed", err);
-            alert("Couldn't process that image. Try a different file.");
+            console.error("Image upload failed", err);
+            alert(err instanceof Error ? `Couldn't add that image: ${err.message}` : "Couldn't add that image. Try a different file.");
+        } finally {
+            setUploading((n) => n - 1);
         }
     }, [editor]);
 
-    const handleFileUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-        const files = e.target.files;
-        if (!files || !onAttachmentsChange) return;
+    const handleFileUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const files = e.target.files ? Array.from(e.target.files) : [];
+        e.target.value = "";
+        if (!files.length || !onAttachmentsChange) return;
 
         const added: Attachment[] = [];
-        for (let i = 0; i < files.length; i++) {
-            const file = files[i];
-            if (file.size > 10 * 1024 * 1024) { alert(`"${file.name}" exceeds 10MB.`); continue; }
-            const kb = file.size / 1024;
-            const size = kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb.toFixed(1)} KB`;
-            added.push({ name: file.name, size, type: file.type || "application/octet-stream" });
+        setUploading((n) => n + 1);
+        try {
+            for (const file of files) {
+                if (file.size > 10 * 1024 * 1024) { alert(`"${file.name}" exceeds 10MB.`); continue; }
+                try {
+                    const uploaded = await uploadFile(file, file.name);
+                    added.push({
+                        id: uploaded.id,
+                        name: uploaded.filename,
+                        size: formatBytes(uploaded.size),
+                        type: uploaded.contentType,
+                        isImage: uploaded.contentType.startsWith("image/"),
+                        preview: uploaded.contentType.startsWith("image/") ? uploaded.url : undefined,
+                    });
+                } catch (err) {
+                    alert(`Couldn't attach "${file.name}": ${err instanceof Error ? err.message : String(err)}`);
+                }
+            }
+        } finally {
+            setUploading((n) => n - 1);
         }
         if (added.length) onAttachmentsChange([...attachments, ...added]);
-        e.target.value = "";
     }, [attachments, onAttachmentsChange]);
 
     const removeAttachment = useCallback((index: number) => {
@@ -274,12 +309,42 @@ export function RichTextEditor({
 
     if (!editor) return null;
 
+    // Upload progress + attachment list, shared by the full and compact layouts.
+    const uploadsFooter = (
+        <>
+                {uploading > 0 && (
+                    <div className="border-t px-3 py-1.5 text-xs text-muted-foreground bg-muted/20">Uploading…</div>
+                )}
+
+                {/* Attachments */}
+                {showAttachments && attachments.length > 0 && (
+                    <div className="border-t p-2 bg-muted/20">
+                        <p className="text-xs text-muted-foreground mb-2">Attachments ({attachments.length})</p>
+                        <div className="flex flex-wrap gap-2">
+                            {attachments.map((att, i) => (
+                                <div key={i} className="flex items-center gap-2 bg-background border rounded-md px-2 py-1 text-xs">
+                                    {att.isImage && att.preview
+                                        ? <img src={att.preview} alt={att.name} className="h-8 w-8 object-cover rounded" />
+                                        : <Paperclip className="h-3 w-3 text-muted-foreground" />}
+                                    <span className="max-w-[120px] truncate" title={att.name}>{att.name}</span>
+                                    <span className="text-muted-foreground">({att.size})</span>
+                                    <button type="button" onClick={() => removeAttachment(i)} className="text-muted-foreground hover:text-destructive transition-colors">
+                                        <Trash2 className="h-3 w-3" />
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                )}
+        </>
+    );
+
     // ─── Compact toolbar (for template editor) ────────────────────────────
     if (compact) {
         return (
             <TooltipProvider delayDuration={300}>
-                <div className="rounded-lg border border-border bg-card flex flex-col overflow-hidden">
-                    <div className="flex items-center gap-0.5 px-2 py-1 border-b border-border bg-muted/40">
+                <div className="h-full min-h-0 rounded-lg border border-border bg-card flex flex-col overflow-hidden">
+                    <div className="flex shrink-0 items-center gap-0.5 px-2 py-1 border-b border-border bg-muted/40">
                         <ToolbarBtn onClick={() => editor.chain().focus().undo().run()} tooltip="Undo">
                             <Undo2 className="h-3.5 w-3.5" />
                         </ToolbarBtn>
@@ -307,16 +372,31 @@ export function RichTextEditor({
                         <ToolbarBtn onClick={handleInsertLink} tooltip="Insert link (Ctrl+K)">
                             <LinkIcon className="h-3.5 w-3.5" />
                         </ToolbarBtn>
+                        <ToolbarBtn onClick={() => imageInputRef.current?.click()} tooltip="Insert image">
+                            <ImageIcon className="h-3.5 w-3.5" />
+                        </ToolbarBtn>
+                        {showAttachments && (
+                            <ToolbarBtn onClick={() => fileInputRef.current?.click()} tooltip="Attach file">
+                                <Paperclip className="h-3.5 w-3.5" />
+                            </ToolbarBtn>
+                        )}
+                        <span className="w-px h-4 bg-border mx-1" aria-hidden="true" />
                         <ToolbarBtn onClick={() => editor.chain().focus().unsetAllMarks().run()} tooltip="Clear formatting">
                             <span className="font-serif text-[10px] font-medium">Aa</span>
                         </ToolbarBtn>
+                        <input ref={imageInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageUpload} />
+                        {showAttachments && (
+                            <input ref={fileInputRef} type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,image/*" className="hidden" onChange={handleFileUpload} multiple />
+                        )}
                     </div>
-                    <ScrollArea className="flex-1" style={{ minHeight }}>
+                    {/* Native scroll (not Radix ScrollArea): its display:table wrapper stops long words from wrapping */}
+                    <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
                         <EditorContent
                             editor={editor}
-                            className="[&_.tiptap]:outline-none [&_.tiptap]:min-h-[inherit] [&_.tiptap_p.is-empty::before]:text-muted-foreground/50 [&_.tiptap_p.is-empty::before]:content-[attr(data-placeholder)] [&_.tiptap_p.is-empty::before]:pointer-events-none [&_.tiptap_p.is-empty::before]:float-left [&_.tiptap_p.is-empty::before]:h-0"
+                            className={cn(EDITOR_CONTENT_CLASSES, "h-full [&_.tiptap]:min-h-full")}
                         />
-                    </ScrollArea>
+                    </div>
+                    <div className="shrink-0">{uploadsFooter}</div>
                 </div>
             </TooltipProvider>
         );
@@ -324,7 +404,7 @@ export function RichTextEditor({
 
     return (
         <TooltipProvider delayDuration={300}>
-            <div className="rounded-lg border border-border bg-card flex flex-col overflow-hidden">
+            <div className={cn("rounded-lg border border-border bg-card flex flex-col overflow-hidden", fill && "flex-1")}>
 
                 {/* ─── Single-row toolbar (grouped: history · text · alignment · lists · insert · clear) */}
                 <div className="flex items-center gap-0.5 px-2 py-1.5 border-b border-border bg-muted/40 flex-wrap">
@@ -538,35 +618,24 @@ export function RichTextEditor({
                     {/* Hidden file inputs */}
                     <input ref={imageInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageUpload} />
                     {showAttachments && (
-                        <input ref={fileInputRef} type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar" className="hidden" onChange={handleFileUpload} multiple />
+                        <input ref={fileInputRef} type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,image/*" className="hidden" onChange={handleFileUpload} multiple />
                     )}
                 </div>
 
                 {/* Editor area */}
-                <ScrollArea className="flex-1" style={{ minHeight }}>
-                    <EditorContent editor={editor} className="[&_.tiptap]:outline-none [&_.tiptap]:min-h-[inherit] [&_.tiptap_p.is-empty::before]:text-muted-foreground/50 [&_.tiptap_p.is-empty::before]:content-[attr(data-placeholder)] [&_.tiptap_p.is-empty::before]:pointer-events-none [&_.tiptap_p.is-empty::before]:float-left [&_.tiptap_p.is-empty::before]:h-0" />
-                </ScrollArea>
+                <div className={cn("flex-1 overflow-x-hidden", fill && "flex flex-col")} style={{ minHeight }}>
+                    <EditorContent
+                        editor={editor}
+                        className={cn(
+                            EDITOR_CONTENT_CLASSES,
+                            "min-h-[inherit] [&_.tiptap]:min-h-[inherit]",
+                            // the whole box is clickable/typeable, not just the first 240px
+                            fill && "flex flex-1 flex-col [&_.tiptap]:flex-1"
+                        )}
+                    />
+                </div>
 
-                {/* Attachments */}
-                {showAttachments && attachments.length > 0 && (
-                    <div className="border-t p-2 bg-muted/20">
-                        <p className="text-xs text-muted-foreground mb-2">Attachments ({attachments.length})</p>
-                        <div className="flex flex-wrap gap-2">
-                            {attachments.map((att, i) => (
-                                <div key={i} className="flex items-center gap-2 bg-background border rounded-md px-2 py-1 text-xs">
-                                    {att.isImage && att.preview
-                                        ? <img src={att.preview} alt={att.name} className="h-8 w-8 object-cover rounded" />
-                                        : <Paperclip className="h-3 w-3 text-muted-foreground" />}
-                                    <span className="max-w-[120px] truncate" title={att.name}>{att.name}</span>
-                                    <span className="text-muted-foreground">({att.size})</span>
-                                    <button type="button" onClick={() => removeAttachment(i)} className="text-muted-foreground hover:text-destructive transition-colors">
-                                        <Trash2 className="h-3 w-3" />
-                                    </button>
-                                </div>
-                            ))}
-                        </div>
-                    </div>
-                )}
+                {uploadsFooter}
             </div>
         </TooltipProvider>
     );

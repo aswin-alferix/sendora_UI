@@ -11,38 +11,28 @@ import {
     Loader2,
     Check,
     KeyRound,
-    Lock,
-    Globe,
-    User as UserIcon,
     Building2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
-} from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { apiErrorMessage } from "@/contexts/AuthContext";
+import { anyStatus, backend } from "@/lib/axios";
 
 // ─── Types ────────────────────────────────────────────────────────────────
 
 export type ProviderId = "sendgrid" | "resend" | "ses" | "graph";
 
+/**
+ * What the browser keeps (localStorage). API keys are NOT here: they're saved
+ * on the server, encrypted, and the API adds them when sending.
+ */
 export interface MailConfigState {
     provider: ProviderId;
     fromName: string;
     fromEmail: string;
-    sendgridApiKey: string;
-    resendApiKey: string;
-    sesAccessKeyId: string;
-    sesSecretAccessKey: string;
-    sesRegion: string;
 }
 
 export const MAIL_CONFIG_STORAGE_KEY = "sendora_mail_config";
@@ -51,12 +41,35 @@ const defaultConfig: MailConfigState = {
     provider: "resend",
     fromName: "",
     fromEmail: "",
-    sendgridApiKey: "",
-    resendApiKey: "",
-    sesAccessKeyId: "",
-    sesSecretAccessKey: "",
-    sesRegion: "us-east-1",
 };
+
+type KeyProvider = "resend" | "sendgrid";
+type KeyStatus = Record<KeyProvider, { saved: boolean; hint?: string }>;
+
+const NO_KEYS: KeyStatus = { resend: { saved: false }, sendgrid: { saved: false } };
+
+/** Older versions kept API keys in localStorage; move them to the server and drop them here. */
+async function migrateStoredKeys(stored: Record<string, unknown>): Promise<boolean> {
+    const legacy: Array<[KeyProvider, unknown]> = [
+        ["resend", stored.resendApiKey],
+        ["sendgrid", stored.sendgridApiKey],
+    ];
+    let moved = false;
+    for (const [provider, key] of legacy) {
+        if (typeof key === "string" && key.trim()) {
+            await backend.post("/api/mail/credentials", { provider, apiKey: key.trim() });
+            moved = true;
+        }
+    }
+    return moved;
+}
+
+/** Only the fields MailConfigState keeps; anything else (old keys) is dropped. */
+const toStoredConfig = (c: MailConfigState): MailConfigState => ({
+    provider: c.provider,
+    fromName: c.fromName,
+    fromEmail: c.fromEmail,
+});
 
 // ─── Provider catalog ─────────────────────────────────────────────────────
 
@@ -67,6 +80,8 @@ const providers: Array<{
     icon: typeof Mail;
     accent: string;
     docsUrl: string;
+    /** Shown but can't be picked yet. */
+    comingSoon?: boolean;
 }> = [
     {
         id: "resend",
@@ -91,33 +106,25 @@ const providers: Array<{
         icon: Cloud,
         accent: "bg-amber-500",
         docsUrl: "https://console.aws.amazon.com/ses",
+        comingSoon: true,
     },
     {
         id: "graph",
         name: "Microsoft 365",
-        description: "Microsoft Graph, server-configured",
+        description: "Send from your organisation's mailbox",
         icon: Building2,
         accent: "bg-blue-600",
         docsUrl: "",
     },
 ];
 
-const SES_REGIONS = [
-    { value: "us-east-1", label: "US East (N. Virginia)" },
-    { value: "us-east-2", label: "US East (Ohio)" },
-    { value: "us-west-2", label: "US West (Oregon)" },
-    { value: "eu-west-1", label: "EU (Ireland)" },
-    { value: "eu-central-1", label: "EU (Frankfurt)" },
-    { value: "ap-south-1", label: "Asia Pacific (Mumbai)" },
-    { value: "ap-southeast-1", label: "Asia Pacific (Singapore)" },
-    { value: "ap-southeast-2", label: "Asia Pacific (Sydney)" },
-    { value: "ap-northeast-1", label: "Asia Pacific (Tokyo)" },
-];
-
 // ─── Component ────────────────────────────────────────────────────────────
 
 export function MailProviderConfig() {
     const [config, setConfig] = useState<MailConfigState>(defaultConfig);
+    // Keys typed in this session; empty = keep the one already saved.
+    const [keyInputs, setKeyInputs] = useState<Record<KeyProvider, string>>({ resend: "", sendgrid: "" });
+    const [savedKeys, setSavedKeys] = useState<KeyStatus>(NO_KEYS);
     const [hydrated, setHydrated] = useState(false);
     const [testing, setTesting] = useState(false);
     const [saving, setSaving] = useState(false);
@@ -127,16 +134,36 @@ export function MailProviderConfig() {
     const { toast } = useToast();
 
     useEffect(() => {
-        try {
-            const stored = localStorage.getItem(MAIL_CONFIG_STORAGE_KEY);
-            if (stored) {
-                const parsed = JSON.parse(stored) as Partial<MailConfigState>;
-                setConfig((prev) => ({ ...prev, ...parsed }));
+        let cancelled = false;
+        (async () => {
+            let stored: Record<string, unknown> = {};
+            try {
+                stored = JSON.parse(localStorage.getItem(MAIL_CONFIG_STORAGE_KEY) ?? "{}");
+            } catch {
+                /* ignore */
             }
-        } catch {
-            /* ignore */
-        }
-        setHydrated(true);
+            const next: MailConfigState = {
+                ...defaultConfig,
+                ...(stored as Partial<MailConfigState>),
+            };
+            // AWS SES isn't available yet.
+            if (next.provider === "ses") next.provider = "resend";
+            try {
+                if (await migrateStoredKeys(stored)) {
+                    localStorage.setItem(MAIL_CONFIG_STORAGE_KEY, JSON.stringify(toStoredConfig(next)));
+                }
+                const { data } = await backend.get<KeyStatus>("/api/mail/credentials");
+                if (!cancelled) setSavedKeys({ ...NO_KEYS, ...data });
+            } catch {
+                /* status is shown as "not saved" */
+            }
+            if (cancelled) return;
+            setConfig(toStoredConfig(next));
+            setHydrated(true);
+        })();
+        return () => {
+            cancelled = true;
+        };
     }, []);
 
     const update = <K extends keyof MailConfigState>(key: K, value: MailConfigState[K]) => {
@@ -144,34 +171,34 @@ export function MailProviderConfig() {
         setTestResult(null);
     };
 
+    const updateKey = (provider: KeyProvider, value: string) => {
+        setKeyInputs((prev) => ({ ...prev, [provider]: value }));
+        setTestResult(null);
+    };
+
+    const activeKeyProvider: KeyProvider | null =
+        config.provider === "resend" || config.provider === "sendgrid" ? config.provider : null;
+
     const activeProvider = useMemo(
         () => providers.find((p) => p.id === config.provider)!,
         [config.provider]
     );
 
-    const validate = (): string | null => {
-        if (!config.fromName.trim()) return "Sender name is required.";
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(config.fromEmail)) return "Enter a valid sender email.";
-        switch (config.provider) {
-            case "sendgrid":
-                if (!config.sendgridApiKey.trim()) return "SendGrid API key is required.";
-                return null;
-            case "resend":
-                if (!config.resendApiKey.trim()) return "Resend API key is required.";
-                return null;
-            case "ses":
-                if (!config.sesAccessKeyId.trim()) return "AWS access key ID is required.";
-                if (!config.sesSecretAccessKey.trim()) return "AWS secret access key is required.";
-                if (!config.sesRegion) return "Select a region.";
-                return null;
-            case "graph":
-                // Credentials live in the API's env (sendors_API/.env)
-                return null;
+    const validate = (forSave: boolean): string | null => {
+        if (forSave && !config.fromName.trim()) return "Sender name is required.";
+        if (config.provider === "graph") {
+            if (forSave && !config.fromEmail) return "Click Test Connection first to load your Microsoft 365 mailbox.";
+            return null;
         }
+        if (forSave && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(config.fromEmail)) return "Enter a valid sender email.";
+        if (activeKeyProvider && !keyInputs[activeKeyProvider].trim() && !savedKeys[activeKeyProvider].saved) {
+            return `${activeProvider.name} API key is required.`;
+        }
+        return null;
     };
 
     const handleTest = async () => {
-        const error = validate();
+        const error = validate(false);
         if (error) {
             toast({ title: "Missing details", description: error, variant: "destructive" });
             return;
@@ -179,25 +206,22 @@ export function MailProviderConfig() {
         setTesting(true);
         setTestResult(null);
         try {
-            const res = await fetch("/api/mail/test", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
+            const res = await backend.post(
+                "/api/mail/test",
+                {
                     provider: config.provider,
-                    apiKey:
-                        config.provider === "resend"
-                            ? config.resendApiKey
-                            : config.provider === "sendgrid"
-                              ? config.sendgridApiKey
-                              : undefined,
-                    awsAccessKeyId: config.sesAccessKeyId,
-                    awsSecretAccessKey: config.sesSecretAccessKey,
-                    awsRegion: config.sesRegion,
-                }),
-            });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok) {
+                    // Nothing typed: the server tests the key it has saved.
+                    apiKey: (activeKeyProvider && keyInputs[activeKeyProvider].trim()) || undefined,
+                },
+                anyStatus
+            );
+            const data = res.data;
+            if (res.status >= 200 && res.status < 300) {
                 setTestResult({ ok: true });
+                // Microsoft 365 always sends from the organisation's mailbox: show it as the sender.
+                if (config.provider === "graph" && typeof data?.senderAddress === "string") {
+                    setConfig((prev) => ({ ...prev, fromEmail: data.senderAddress }));
+                }
             } else {
                 setTestResult({
                     ok: false,
@@ -215,20 +239,33 @@ export function MailProviderConfig() {
     };
 
     const handleSave = async () => {
-        const error = validate();
+        const error = validate(true);
         if (error) {
             toast({ title: "Missing details", description: error, variant: "destructive" });
             return;
         }
         setSaving(true);
-        await new Promise((r) => setTimeout(r, 400));
-        localStorage.setItem(MAIL_CONFIG_STORAGE_KEY, JSON.stringify(config));
-        toast({
-            title: "Configuration saved",
-            description: `${activeProvider.name} is now your active mail provider.`,
-            variant: "success",
-        });
-        setSaving(false);
+        try {
+            const typedKey = activeKeyProvider ? keyInputs[activeKeyProvider].trim() : "";
+            if (activeKeyProvider && typedKey) {
+                const { data } = await backend.post<KeyStatus>("/api/mail/credentials", {
+                    provider: activeKeyProvider,
+                    apiKey: typedKey,
+                });
+                setSavedKeys({ ...NO_KEYS, ...data });
+                setKeyInputs((prev) => ({ ...prev, [activeKeyProvider]: "" }));
+            }
+            localStorage.setItem(MAIL_CONFIG_STORAGE_KEY, JSON.stringify(toStoredConfig(config)));
+            toast({
+                title: "Configuration saved",
+                description: `${activeProvider.name} is now your active mail provider.`,
+                variant: "success",
+            });
+        } catch (err) {
+            toast({ title: "Couldn't save", description: err instanceof Error ? err.message : String(err), variant: "destructive" });
+        } finally {
+            setSaving(false);
+        }
     };
 
     if (!hydrated) {
@@ -239,10 +276,10 @@ export function MailProviderConfig() {
         <div className="space-y-7">
             {/* Header */}
             <div>
-                <h3 className="text-heading-4 font-heading mb-1">Mail Provider</h3>
+                <h3 className="text-base font-semibold mb-1">Mail Provider</h3>
                 <p className="text-body-sm text-muted-foreground">
-                    Choose how Sendora sends outgoing email. Each user can pick their own provider and
-                    enter the credentials for their account.
+                    Choose how Sendora sends outgoing email. API keys are stored securely on the server,
+                    not in your browser.
                 </p>
             </div>
 
@@ -256,8 +293,11 @@ export function MailProviderConfig() {
                             key={p.id}
                             type="button"
                             onClick={() => update("provider", p.id)}
+                            disabled={p.comingSoon}
+                            aria-pressed={selected}
                             className={cn(
-                                "relative text-left rounded-xl border-2 p-4 transition-all hover:border-primary/40",
+                                "relative text-left rounded-xl border-2 p-4 transition-all",
+                                p.comingSoon ? "cursor-not-allowed opacity-60" : "hover:border-primary/40",
                                 selected
                                     ? "border-primary bg-primary/[0.04] shadow-[0_0_0_4px_rgba(59,130,246,0.06)]"
                                     : "border-border bg-card"
@@ -267,6 +307,11 @@ export function MailProviderConfig() {
                                 <div className={cn("w-9 h-9 rounded-lg flex items-center justify-center text-white", p.accent)}>
                                     <Icon className="w-4 h-4" />
                                 </div>
+                                {p.comingSoon && (
+                                    <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                                        Coming soon
+                                    </span>
+                                )}
                                 {selected && (
                                     <motion.div
                                         initial={{ scale: 0 }}
@@ -316,9 +361,11 @@ export function MailProviderConfig() {
                                 <Input
                                     id="fromEmail"
                                     type="email"
-                                    placeholder="alex@yourcompany.com"
+                                    placeholder={config.provider === "graph" ? "Loaded when you test the connection" : "alex@yourcompany.com"}
                                     value={config.fromEmail}
                                     onChange={(e) => update("fromEmail", e.target.value)}
+                                    readOnly={config.provider === "graph"}
+                                    className={cn(config.provider === "graph" && "bg-muted/50")}
                                 />
                             </div>
                         </div>
@@ -330,9 +377,8 @@ export function MailProviderConfig() {
                         )}
                         {config.provider === "graph" && (
                             <p className="text-[11px] text-muted-foreground mt-2">
-                                Mail is always sent from the server&apos;s{" "}
-                                <span className="font-mono">MAIL_SENDER_ADDRESS</span> mailbox; the sender
-                                name is used as the display name.
+                                Microsoft 365 sends from your organisation&apos;s mailbox, so the sender email
+                                can&apos;t be changed here. Your sender name is shown to recipients.
                             </p>
                         )}
                     </div>
@@ -359,9 +405,9 @@ export function MailProviderConfig() {
                             <FieldRow label="API Key" icon={KeyRound} hint="Starts with re_">
                                 <Input
                                     type="password"
-                                    placeholder="re_xxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                                    value={config.resendApiKey}
-                                    onChange={(e) => update("resendApiKey", e.target.value)}
+                                    placeholder={savedKeys.resend.saved ? `Saved key ending ${savedKeys.resend.hint} (type to replace)` : "re_xxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+                                    value={keyInputs.resend}
+                                    onChange={(e) => updateKey("resend", e.target.value)}
                                     autoComplete="off"
                                 />
                             </FieldRow>
@@ -371,69 +417,21 @@ export function MailProviderConfig() {
                             <FieldRow label="API Key" icon={KeyRound} hint="Starts with SG.">
                                 <Input
                                     type="password"
-                                    placeholder="SG.xxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                                    value={config.sendgridApiKey}
-                                    onChange={(e) => update("sendgridApiKey", e.target.value)}
+                                    placeholder={savedKeys.sendgrid.saved ? `Saved key ending ${savedKeys.sendgrid.hint} (type to replace)` : "SG.xxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+                                    value={keyInputs.sendgrid}
+                                    onChange={(e) => updateKey("sendgrid", e.target.value)}
                                     autoComplete="off"
                                 />
                             </FieldRow>
                         )}
 
-                        {config.provider === "ses" && (
-                            <div className="space-y-4">
-                                <FieldRow label="Access Key ID" icon={UserIcon}>
-                                    <Input
-                                        placeholder="AKIAIOSFODNN7EXAMPLE"
-                                        value={config.sesAccessKeyId}
-                                        onChange={(e) => update("sesAccessKeyId", e.target.value)}
-                                        autoComplete="off"
-                                    />
-                                </FieldRow>
-                                <FieldRow label="Secret Access Key" icon={Lock}>
-                                    <Input
-                                        type="password"
-                                        placeholder="••••••••••••••••••••••••••••••••"
-                                        value={config.sesSecretAccessKey}
-                                        onChange={(e) => update("sesSecretAccessKey", e.target.value)}
-                                        autoComplete="off"
-                                    />
-                                </FieldRow>
-                                <FieldRow label="Region" icon={Globe}>
-                                    <Select
-                                        value={config.sesRegion}
-                                        onValueChange={(v) => update("sesRegion", v)}
-                                    >
-                                        <SelectTrigger>
-                                            <SelectValue />
-                                        </SelectTrigger>
-                                        <SelectContent>
-                                            {SES_REGIONS.map((r) => (
-                                                <SelectItem key={r.value} value={r.value}>
-                                                    <span className="font-mono text-xs mr-2">{r.value}</span>
-                                                    <span className="text-muted-foreground">{r.label}</span>
-                                                </SelectItem>
-                                            ))}
-                                        </SelectContent>
-                                    </Select>
-                                </FieldRow>
-                            </div>
-                        )}
-
                         {config.provider === "graph" && (
                             <div className="rounded-md border border-border bg-muted/40 px-4 py-3 text-xs text-muted-foreground space-y-1.5">
                                 <p>
-                                    Credentials are read from the API&apos;s{" "}
-                                    <span className="font-mono">sendors_API/.env</span>, never stored in the browser:
+                                    Microsoft 365 is set up by your administrator, so there&apos;s nothing to enter here.
+                                    Click Test Connection to check it works.
                                 </p>
-                                <p className="font-mono leading-relaxed">
-                                    AZURE_AD_TENANT_ID, MAIL_APP_CLIENT_ID, AZURE_AD_CLIENT_SECRET,
-                                    MAIL_SENDER_ADDRESS
-                                </p>
-                                <p>
-                                    The app needs the Microsoft Graph application permission{" "}
-                                    <span className="font-mono">Mail.Send</span> with admin consent. Use Test
-                                    Connection to check them.
-                                </p>
+                                <p>If the test fails, ask your administrator to check the Microsoft 365 mail setup.</p>
                             </div>
                         )}
                     </div>
