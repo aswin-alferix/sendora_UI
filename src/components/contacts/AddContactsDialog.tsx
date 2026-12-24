@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { AlertCircle, ClipboardPaste, Loader2, Plus, Trash2, UserPlus } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { MultiSelect } from "@/components/shared/MultiSelect";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -353,25 +354,15 @@ export function AddContactsDialog({ open, onOpenChange, onSubmit, roleOptions, g
                             Add everyone to groups <span className="font-normal text-muted-foreground">(optional)</span>
                         </p>
                         {groupOptions.length > 0 ? (
-                            <div className="mt-2 flex flex-wrap gap-2">
-                                {groupOptions.map((g) => {
-                                    const on = groups.includes(g);
-                                    return (
-                                        <button
-                                            key={g}
-                                            type="button"
-                                            aria-pressed={on}
-                                            onClick={() => setGroups((gs) => (on ? gs.filter((x) => x !== g) : [...gs, g]))}
-                                            className={cn(
-                                                "rounded-full border px-3 py-1 text-xs font-medium transition-colors",
-                                                on ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-foreground hover:bg-muted"
-                                            )}
-                                        >
-                                            {g}
-                                        </button>
-                                    );
-                                })}
-                            </div>
+                            <MultiSelect
+                                className="mt-2 sm:max-w-md"
+                                options={groupOptions}
+                                value={groups}
+                                onChange={setGroups}
+                                placeholder="Select groups"
+                                searchPlaceholder="Search groups…"
+                                emptyText="No groups match"
+                            />
                         ) : (
                             <p className="mt-1 text-xs text-muted-foreground">No groups yet. Create them from Manage → Groups.</p>
                         )}

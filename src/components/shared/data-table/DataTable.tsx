@@ -82,6 +82,8 @@ interface DataTableProps<T> {
     /** Controlled selection (pass both). Use when the page acts on the selection itself. */
     selectedIds?: Set<string>;
     onSelectedIdsChange?: (ids: Set<string>) => void;
+    /** Show the "Columns" show/hide menu in the toolbar (off by default). */
+    showColumnsMenu?: boolean;
     /** Show the "N selected" pill in the toolbar (default true). */
     showSelectionCount?: boolean;
     /** Per-row actions in the last column (e.g. a ⋮ menu). */
@@ -143,6 +145,7 @@ export function DataTable<T>({
     selectedIds,
     onSelectedIdsChange,
     showSelectionCount = true,
+    showColumnsMenu = false,
     rowActions,
     onRowClick,
     emptyState,
@@ -275,7 +278,7 @@ export function DataTable<T>({
 
                 {filters}
 
-                {hideableColumns.length > 0 && (
+                {showColumnsMenu && hideableColumns.length > 0 && (
                     <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                             <Button variant="outline" className={TOOLBAR_BUTTON}>

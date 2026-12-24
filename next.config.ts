@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 
-const backendUrl = (process.env.NEXT_PUBLIC_BACKEND_URL ?? "http://localhost:8000").replace(/\/$/, "");
+// BACKEND_URL is what .env sets; NEXT_PUBLIC_BACKEND_URL kept for older setups. The API listens on 8080.
+const backendUrl = (process.env.BACKEND_URL ?? process.env.NEXT_PUBLIC_BACKEND_URL ?? "http://localhost:8080").replace(/\/$/, "");
 console.log(backendUrl)
 const nextConfig: NextConfig = {
   async rewrites() {

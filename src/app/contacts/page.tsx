@@ -1,17 +1,17 @@
 "use client";
 
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
-import { Plus, Users, MoreVertical, Mail, Edit2, Trash2, Building2, UserCircle, Send, Tags, Minus, Check, Download, Upload, X, Settings2, Share2, FileSpreadsheet } from "lucide-react";
+import { Plus, Users, Mail, Edit2, Trash2, Building2, UserCircle, Send, Tags, Minus, Download, Upload, X, Share2, Settings2 } from "lucide-react";
 
 import { PageHeader } from "@/components/shared/PageHeader";
+import { GroupTag, PersonAvatar, RoleTag } from "@/components/shared/Identity";
 import { PlayOnceImage } from "@/components/shared/PlayOnceImage";
-import { DataTable, type DataTableColumn } from "@/components/shared/data-table/DataTable";
+import { DataTable, TOOLBAR_BUTTON, type DataTableColumn } from "@/components/shared/data-table/DataTable";
 import { ActiveFilterChips, ClearFiltersButton, FilterMenu, type FilterCategory } from "@/components/shared/data-table/FilterMenu";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
     Tooltip,
     TooltipContent,
@@ -22,18 +22,8 @@ import {
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
-    DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-    Command,
-    CommandEmpty,
-    CommandGroup,
-    CommandInput,
-    CommandItem,
-    CommandList,
-    CommandSeparator,
-} from "@/components/ui/command";
 import {
     AlertDialog,
     AlertDialogAction,
@@ -50,6 +40,8 @@ import { RolesManagementDialog } from "@/components/contacts/RolesManagementDial
 import { BulkGroupsManagementDialog } from "@/components/contacts/BulkGroupsManagementDialog";
 import { ContactDetailDrawer } from "@/components/contacts/ContactDetailDrawer";
 import { ShareContactsDialog } from "@/components/contacts/ShareContactsDialog";
+import { ImportContactsDialog } from "@/components/contacts/ImportContactsDialog";
+import { ExportContactsDialog } from "@/components/contacts/ExportContactsDialog";
 import { useToast } from "@/hooks/use-toast";
 import { backend } from "@/lib/axios";
 
@@ -72,6 +64,7 @@ interface Contact {
     role: string;
     groups: string[];
     totalEmails: number;
+    /** Who shared this contact with you (a copy made via Share). Shown as an icon when present. */
 }
 
 const defaultRoles: ContactRole[] = [
@@ -94,36 +87,8 @@ const DEFAULT_ROLE_NAMES = new Set(defaultRoles.map((r) => r.name.toLowerCase())
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
-// Group badges — tonal pills, no borders. Light bg + dark on-tone text for guaranteed contrast.
-const groupColors = [
-    { bg: "bg-blue-100 dark:bg-blue-950/50", text: "text-blue-800 dark:text-blue-200" },
-    { bg: "bg-emerald-100 dark:bg-emerald-950/50", text: "text-emerald-800 dark:text-emerald-200" },
-    { bg: "bg-violet-100 dark:bg-violet-950/50", text: "text-violet-800 dark:text-violet-200" },
-    { bg: "bg-amber-100 dark:bg-amber-950/50", text: "text-amber-900 dark:text-amber-200" },
-    { bg: "bg-rose-100 dark:bg-rose-950/50", text: "text-rose-800 dark:text-rose-200" },
-    { bg: "bg-cyan-100 dark:bg-cyan-950/50", text: "text-cyan-800 dark:text-cyan-200" },
-    { bg: "bg-fuchsia-100 dark:bg-fuchsia-950/50", text: "text-fuchsia-800 dark:text-fuchsia-200" },
-    { bg: "bg-teal-100 dark:bg-teal-950/50", text: "text-teal-800 dark:text-teal-200" },
-];
-
-const getGroupColor = (groupName: string) => {
-    let hash = 0;
-    for (let i = 0; i < groupName.length; i++) {
-        hash = groupName.charCodeAt(i) + ((hash << 5) - hash);
-    }
-    const index = Math.abs(hash) % groupColors.length;
-    return groupColors[index];
-};
 
 
-// Avatar palette — restrained 4-tone cool family. Each name maps deterministically
-// to one of these so contacts feel related, not like a rainbow.
-const avatarColors = [
-    { bg: "bg-blue-100 dark:bg-blue-900/40", text: "text-blue-700 dark:text-blue-200" },
-    { bg: "bg-slate-200 dark:bg-slate-700/50", text: "text-slate-700 dark:text-slate-100" },
-    { bg: "bg-indigo-100 dark:bg-indigo-900/40", text: "text-indigo-700 dark:text-indigo-200" },
-    { bg: "bg-sky-100 dark:bg-sky-900/40", text: "text-sky-700 dark:text-sky-200" },
-];
 
 export default function ContactsPage() {
     const [contacts, setContacts] = useState<Contact[]>([]);
@@ -166,7 +131,7 @@ export default function ContactsPage() {
                 // Dashboard's "Add Contact" links here with ?new=1.
                 if (new URLSearchParams(window.location.search).get("new")) setDialogOpen(true);
             } catch (err) {
-                console.error("Failed to load contacts", err);
+                console.warn("Failed to load contacts", err);
             } finally {
                 if (!cancelled) setContactsLoading(false);
             }
@@ -194,8 +159,10 @@ export default function ContactsPage() {
     const [editingGroupInFilter, setEditingGroupInFilter] = useState<string | null>(null);
     const [editGroupName, setEditGroupName] = useState("");
     const [shareDialogOpen, setShareDialogOpen] = useState(false);
-    const [importing, setImporting] = useState(false);
-    const importInputRef = useRef<HTMLInputElement>(null);
+    const [importOpen, setImportOpen] = useState(false);
+    const [exportOpen, setExportOpen] = useState(false);
+    /** Set when sharing a single contact from its row; otherwise the selection is shared. */
+    const [shareIds, setShareIds] = useState<string[] | null>(null);
     const { toast } = useToast();
     const router = useRouter();
 
@@ -208,20 +175,12 @@ export default function ContactsPage() {
         setSearchQuery("");
     };
 
-    // Hash-based avatar tint from the dedicated cool-tone palette
-    const getAvatarColor = (name: string) => {
-        let hash = 0;
-        for (let i = 0; i < name.length; i++) {
-            hash = name.charCodeAt(i) + ((hash << 5) - hash);
-        }
-        return avatarColors[Math.abs(hash) % avatarColors.length];
-    };
 
 
     const roleOptions = useMemo(() => roles.map((r) => r.name), [roles]);
     const groupOptions = useMemo(() => bulkGroups.map((g) => g.name), [bulkGroups]);
 
-    const handleExport = async (format: "xlsx" | "csv") => {
+    const handleExport = async (format: "xlsx" | "csv"): Promise<boolean> => {
         try {
             const res = await backend.get<Blob>("/api/contacts/export", { params: { format }, responseType: "blob" });
             const blob = res.data;
@@ -236,9 +195,11 @@ export default function ContactsPage() {
             a.download = filename;
             a.click();
             URL.revokeObjectURL(url);
-            toast({ title: "Contacts exported", description: `${contacts.length} contacts exported to ${format === "xlsx" ? "Excel" : "CSV"}.` });
+            toast({ title: "Contacts exported", description: `${contacts.length} contacts exported to ${format === "xlsx" ? "Excel" : "CSV"}.`, variant: "success" });
+            return true;
         } catch (err) {
             toast({ title: "Export failed", description: err instanceof Error ? err.message : String(err), variant: "destructive" });
+            return false;
         }
     };
 
@@ -261,11 +222,7 @@ export default function ContactsPage() {
     };
 
     // Import runs on the server (CSV or Excel). Existing emails are skipped, not overwritten.
-    const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        e.target.value = "";
-        if (!file) return;
-        setImporting(true);
+    const handleImport = async (file: File): Promise<boolean> => {
         try {
             const form = new FormData();
             form.append("file", file);
@@ -281,10 +238,10 @@ export default function ContactsPage() {
             // Show the list loading, then the imported contacts, without a page refresh.
             setContactsLoading(true);
             setReloadKey((k) => k + 1);
+            return true;
         } catch (err) {
             toast({ title: "Import failed", description: err instanceof Error ? err.message : String(err), variant: "destructive" });
-        } finally {
-            setImporting(false);
+            return false;
         }
     };
 
@@ -377,13 +334,6 @@ export default function ContactsPage() {
 
 
 
-    const getInitials = (name: string) => {
-        return name
-            .split(" ")
-            .map((n) => n[0])
-            .join("")
-            .toUpperCase();
-    };
 
     const handleAddContact = () => {
         setEditContact(null);
@@ -854,14 +804,9 @@ export default function ContactsPage() {
             sortValue: (c) => c.name,
             className: "min-w-[260px]",
             cell: (contact) => {
-                const avatarColor = getAvatarColor(contact.name);
                 return (
                     <div className="flex items-center gap-3 min-w-0">
-                        <Avatar className="h-8 w-8">
-                            <AvatarFallback className={`text-xs font-semibold ${avatarColor.bg} ${avatarColor.text}`}>
-                                {getInitials(contact.name)}
-                            </AvatarFallback>
-                        </Avatar>
+                        <PersonAvatar name={contact.name} seed={contact.email} />
                         <div className="min-w-0">
                             <p className="truncate font-semibold text-foreground">{contact.name}</p>
                             <p className="truncate text-xs text-muted-foreground">{contact.email}</p>
@@ -883,9 +828,7 @@ export default function ContactsPage() {
             sortValue: (c) => c.role,
             cell: (c) =>
                 c.role ? (
-                    <span className="inline-flex items-center rounded-md border border-border bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
-                        {c.role}
-                    </span>
+                    <RoleTag role={c.role} />
                 ) : (
                     <span className="text-muted-foreground/50">—</span>
                 ),
@@ -898,14 +841,9 @@ export default function ContactsPage() {
             cell: (c) =>
                 c.groups.length > 0 ? (
                     <div className="flex max-w-[260px] flex-wrap gap-1">
-                        {c.groups.map((group) => {
-                            const color = getGroupColor(group);
-                            return (
-                                <span key={group} className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold ${color.bg} ${color.text}`}>
-                                    {group}
-                                </span>
-                            );
-                        })}
+                        {c.groups.map((group) => (
+                            <GroupTag key={group} group={group} />
+                        ))}
                     </div>
                 ) : (
                     <span className="text-muted-foreground/50">—</span>
@@ -948,30 +886,8 @@ export default function ContactsPage() {
                                                 Groups
                                                 <span className="ml-auto text-xs text-muted-foreground tabular-nums">{bulkGroups.length}</span>
                                             </DropdownMenuItem>
-                                            <DropdownMenuSeparator />
-                                            <DropdownMenuItem onClick={() => handleExport("xlsx")}>
-                                                <Download className="w-4 h-4 mr-2" />
-                                                Export Excel
-                                            </DropdownMenuItem>
-                                            <DropdownMenuItem onClick={() => handleExport("csv")}>
-                                                <Download className="w-4 h-4 mr-2" />
-                                                Export CSV
-                                            </DropdownMenuItem>
-                                            <DropdownMenuItem disabled={importing} onClick={() => importInputRef.current?.click()}>
-                                                <Upload className="w-4 h-4 mr-2" />
-                                                {importing ? "Importing…" : "Import CSV / Excel"}
-                                            </DropdownMenuItem>
-                                            <DropdownMenuItem onClick={() => handleDownloadTemplate("xlsx")}>
-                                                <FileSpreadsheet className="w-4 h-4 mr-2" />
-                                                Import template (Excel)
-                                            </DropdownMenuItem>
-                                            <DropdownMenuItem onClick={() => handleDownloadTemplate("csv")}>
-                                                <FileSpreadsheet className="w-4 h-4 mr-2" />
-                                                Import template (CSV)
-                                            </DropdownMenuItem>
                                         </DropdownMenuContent>
                                     </DropdownMenu>
-                                    <input ref={importInputRef} type="file" accept=".csv,.xlsx" className="hidden" onChange={handleImport} />
                                     <TooltipProvider>
                                         <Tooltip>
                                             <TooltipTrigger asChild>
@@ -1002,6 +918,18 @@ export default function ContactsPage() {
                     selectedIds={selectedContacts}
                     onSelectedIdsChange={setSelectedContacts}
                     showSelectionCount={false}
+                    actions={() => (
+                        <>
+                            <Button variant="outline" className={TOOLBAR_BUTTON} onClick={() => setImportOpen(true)}>
+                                <Upload />
+                                Import
+                            </Button>
+                            <Button variant="outline" className={TOOLBAR_BUTTON} onClick={() => setExportOpen(true)}>
+                                <Download />
+                                Export
+                            </Button>
+                        </>
+                    )}
                     onRowClick={(c) => setDrawerContact(c)}
                     filters={
                             <FilterMenu categories={filterCategories} onClearAll={clearAllFilters} />
@@ -1025,6 +953,23 @@ export default function ContactsPage() {
                     rowActions={(contact) => (
                         <div className="flex items-center justify-end gap-0.5 text-muted-foreground">
                             <TooltipProvider delayDuration={300}>
+                                <Tooltip>
+                                    <TooltipTrigger asChild>
+                                        <Button
+                                            variant="ghost"
+                                            size="icon-sm"
+                                            aria-label={`Share ${contact.name}`}
+                                            onClick={() => {
+                                                setShareIds([contact.id]);
+                                                setShareDialogOpen(true);
+                                            }}
+                                            className="hover:text-primary"
+                                        >
+                                            <Share2 className="w-4 h-4" />
+                                        </Button>
+                                    </TooltipTrigger>
+                                    <TooltipContent side="top"><p className="text-xs">Share</p></TooltipContent>
+                                </Tooltip>
                                 <Tooltip>
                                     <TooltipTrigger asChild>
                                         <Button variant="ghost" size="icon-sm" aria-label="Send email" onClick={() => handleSingleEmail(contact)} className="hover:text-primary">
@@ -1216,12 +1161,27 @@ export default function ContactsPage() {
                 getRoleContactCount={getRoleContactCount}
             />
 
+            <ImportContactsDialog
+                open={importOpen}
+                onOpenChange={setImportOpen}
+                onDownloadTemplate={handleDownloadTemplate}
+                onImport={handleImport}
+            />
+
+            <ExportContactsDialog open={exportOpen} onOpenChange={setExportOpen} total={contacts.length} onExport={handleExport} />
+
             {shareDialogOpen && (
                 <ShareContactsDialog
                     open={shareDialogOpen}
-                    onOpenChange={setShareDialogOpen}
-                    contactIds={Array.from(selectedContacts)}
-                    onShared={() => setSelectedContacts(new Set())}
+                    onOpenChange={(open) => {
+                        setShareDialogOpen(open);
+                        if (!open) setShareIds(null);
+                    }}
+                    contactIds={shareIds ?? Array.from(selectedContacts)}
+                    onShared={() => {
+                        if (shareIds) setShareIds(null);
+                        else setSelectedContacts(new Set());
+                    }}
                 />
             )}
 
@@ -1241,7 +1201,7 @@ export default function ContactsPage() {
                     <AlertDialogHeader>
                         <AlertDialogTitle>Delete Contact</AlertDialogTitle>
                         <AlertDialogDescription>
-                            Are you sure you want to delete "{contactToDelete?.name}"? This action cannot be undone.
+                            Are you sure you want to delete &quot;{contactToDelete?.name}&quot;? This action cannot be undone.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
@@ -1281,7 +1241,7 @@ export default function ContactsPage() {
                     <AlertDialogHeader>
                         <AlertDialogTitle>Delete Group</AlertDialogTitle>
                         <AlertDialogDescription>
-                            Are you sure you want to delete "{groupToDelete}"? This will remove the group from all contacts.
+                            Are you sure you want to delete &quot;{groupToDelete}&quot;? This will remove the group from all contacts.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>

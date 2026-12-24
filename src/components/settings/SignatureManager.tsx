@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Plus, PenTool, Star, Edit2, Trash2, Save, X, Sparkles, ChevronDown } from "lucide-react";
+import { Plus, PenTool, Star, Edit2, Trash2, Save, X, ChevronDown, Copy, Mail, Signature as SignatureIcon } from "lucide-react";
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -24,10 +24,23 @@ interface Signature {
     isDefault: boolean;
 }
 
-function stripHtml(html: string): string {
-    if (!html) return "";
-    return html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+const ENTITIES: Record<string, string> = { "&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" };
+
+/** Signature HTML → its visible lines (blocks and <br> become line breaks, table cells are joined). */
+function previewLines(html: string): string[] {
+    if (!html) return [];
+    return html
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<\/(p|div|tr|li|h[1-6])>/gi, "\n")
+        .replace(/<\/td>/gi, " · ")
+        .replace(/<[^>]*>/g, "")
+        .replace(/&(nbsp|amp|lt|gt|quot|#39);/g, (m) => ENTITIES[m] ?? m)
+        .split("\n")
+        .map((l) => l.replace(/\s+/g, " ").replace(/^[\s·]+|[\s·]+$/g, ""))
+        .filter(Boolean);
 }
+
+const ACTION_BUTTON = "h-9 w-9 rounded-lg border border-border bg-card shadow-sm text-muted-foreground";
 
 // ─── Starter signature templates ─────────────────────────────────────────
 // Inline-styled HTML so it renders the same in the editor preview and the
@@ -80,7 +93,7 @@ export function SignatureManager() {
                 const { data } = await backend.get<{ items: Signature[] }>("/api/signatures");
                 if (!cancelled) setSignatures(data.items ?? []);
             } catch (err) {
-                console.error("Failed to load signatures", err);
+                console.warn("Failed to load signatures", err);
             } finally {
                 if (!cancelled) setLoading(false);
             }
@@ -100,7 +113,12 @@ export function SignatureManager() {
         setDraftContent("");
     };
 
+    const editingOriginal = signatures.find((s) => s.id === editingId);
+    const signatureDirty =
+        !!editingOriginal && (draftName.trim() !== editingOriginal.name || draftContent !== editingOriginal.content);
+
     const saveEdit = async () => {
+        if (!signatureDirty) return;
         const name = draftName.trim();
         if (!name) {
             toast({ title: "Name required", description: "Please give your signature a name.", variant: "destructive" });
@@ -128,6 +146,23 @@ export function SignatureManager() {
             startEdit(created);
         } catch (err) {
             toast({ title: "Create failed", description: err instanceof Error ? err.message : String(err), variant: "destructive" });
+        } finally {
+            setIsCreating(false);
+        }
+    };
+
+    const handleDuplicate = async (sig: Signature) => {
+        if (isCreating) return;
+        setIsCreating(true);
+        try {
+            const { data: created } = await backend.post<Signature>("/api/signatures", {
+                name: `${sig.name} (copy)`.slice(0, 50),
+                content: sig.content,
+            });
+            setSignatures((prev) => [...prev, created]);
+            toast({ title: "Signature duplicated", description: `"${created.name}" was added.`, variant: "success" });
+        } catch (err) {
+            toast({ title: "Duplicate failed", description: err instanceof Error ? err.message : String(err), variant: "destructive" });
         } finally {
             setIsCreating(false);
         }
@@ -182,35 +217,32 @@ export function SignatureManager() {
 
     return (
         <div className="space-y-4">
-            <div className="flex items-start justify-between gap-4">
-                <div>
-                    <h3 className="text-base font-semibold mb-1">Email Signatures</h3>
-                    <p className="text-body-sm text-muted-foreground">
-                        Save multiple signatures (e.g. one for new mail, one for replies). The default is appended automatically.
-                    </p>
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                <div className="flex items-start gap-3">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                        <SignatureIcon className="h-5 w-5" />
+                    </div>
+                    <div>
+                        <h3 className="text-base font-semibold">Email Signatures</h3>
+                        <p className="text-body-sm text-muted-foreground">
+                            Create and manage signatures for different use cases (new mail, replies, campaigns). The default is added automatically.
+                        </p>
+                    </div>
                 </div>
-                <div className="inline-flex items-center rounded-md border border-border bg-card shadow-sm flex-shrink-0 overflow-hidden">
-                    <Button
-                        onClick={() => handleNew()}
-                        variant="ghost"
-                        size="sm"
-                        className="rounded-none border-r border-border h-8"
-                        disabled={isCreating}
-                    >
-                        <Plus className="w-4 h-4" />
-                        Blank
+                {/* Add Signature, with starter templates in the menu */}
+                <div className="inline-flex shrink-0 self-start overflow-hidden rounded-lg shadow-sm">
+                    <Button onClick={() => handleNew()} className="h-9 rounded-none rounded-l-lg" disabled={isCreating}>
+                        <Plus className="h-4 w-4" />
+                        Add Signature
                     </Button>
                     <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                             <Button
-                                variant="ghost"
-                                size="sm"
-                                className="rounded-none h-8 px-2"
+                                className="h-9 rounded-none rounded-r-lg border-l border-primary-foreground/25 px-2"
                                 disabled={isCreating}
-                                aria-label="Start from template"
+                                aria-label="Start from a template"
                             >
-                                <Sparkles className="w-3.5 h-3.5" />
-                                <ChevronDown className="w-3 h-3 opacity-60" />
+                                <ChevronDown className="h-4 w-4" />
                             </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="w-[280px]">
@@ -288,7 +320,7 @@ export function SignatureManager() {
                                                 <X className="w-4 h-4" />
                                                 Cancel
                                             </Button>
-                                            <Button size="sm" onClick={saveEdit}>
+                                            <Button size="sm" onClick={saveEdit} disabled={!signatureDirty || !draftName.trim()}>
                                                 <Save className="w-4 h-4" />
                                                 Save signature
                                             </Button>
@@ -310,52 +342,76 @@ export function SignatureManager() {
                                         </div>
                                     </div>
                                 ) : (
-                                    <div className="p-4 flex items-start gap-3 group">
-                                        <div className="w-10 h-10 rounded-lg bg-accent flex items-center justify-center flex-shrink-0">
-                                            <PenTool className="w-4 h-4 text-accent-foreground" />
+                                    <div className="flex items-center gap-4 p-4">
+                                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                                            <Mail className="h-5 w-5" />
                                         </div>
-                                        <div className="flex-1 min-w-0">
-                                            <div className="flex items-center gap-2 mb-1 flex-wrap">
-                                                <p className="text-sm font-semibold truncate">{sig.name}</p>
+                                        <div className="min-w-0 flex-1">
+                                            <div className="mb-0.5 flex flex-wrap items-center gap-2">
+                                                <p className="truncate text-sm font-semibold">{sig.name}</p>
                                                 {sig.isDefault && (
-                                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-primary/10 text-primary text-[10px] font-bold uppercase tracking-wider">
-                                                        <Star className="w-2.5 h-2.5 fill-current" />
+                                                    <span className="inline-flex items-center rounded-md bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary">
                                                         Default
                                                     </span>
                                                 )}
                                             </div>
-                                            <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">
-                                                {stripHtml(sig.content) || (
-                                                    <span className="italic opacity-70">Empty signature</span>
-                                                )}
-                                            </p>
+                                            {(() => {
+                                                const lines = previewLines(sig.content);
+                                                return lines.length ? (
+                                                    <div className="text-xs leading-relaxed text-muted-foreground" title={lines.join("\n")}>
+                                                        {/* First line, then the rest joined: "Title | Company" */}
+                                                        <p className="truncate">{lines[0]}</p>
+                                                        {lines.length > 1 && <p className="truncate">{lines.slice(1).join(" | ")}</p>}
+                                                    </div>
+                                                ) : (
+                                                    <p className="text-xs italic text-muted-foreground opacity-70">Empty signature</p>
+                                                );
+                                            })()}
                                         </div>
-                                        <div className="flex items-center gap-0.5 flex-shrink-0">
+                                        <div className="flex shrink-0 items-center gap-2">
                                             {!sig.isDefault && (
                                                 <Button
                                                     variant="ghost"
-                                                    size="icon-sm"
+                                                    size="icon"
                                                     onClick={() => handleSetDefault(sig.id)}
                                                     aria-label="Set as default"
                                                     title="Set as default"
-                                                    className="hover:text-primary"
+                                                    className={`${ACTION_BUTTON} hover:text-primary`}
                                                 >
-                                                    <Star className="w-4 h-4" />
+                                                    <Star className="h-4 w-4" />
                                                 </Button>
                                             )}
-                                            <Button variant="ghost" size="icon-sm" onClick={() => startEdit(sig)} aria-label="Edit signature" title="Edit">
-                                                <Edit2 className="w-4 h-4" />
+                                            <Button
+                                                variant="ghost"
+                                                size="icon"
+                                                onClick={() => startEdit(sig)}
+                                                aria-label="Edit signature"
+                                                title="Edit"
+                                                className={`${ACTION_BUTTON} hover:text-foreground`}
+                                            >
+                                                <Edit2 className="h-4 w-4" />
                                             </Button>
                                             <Button
                                                 variant="ghost"
-                                                size="icon-sm"
+                                                size="icon"
+                                                onClick={() => handleDuplicate(sig)}
+                                                aria-label="Duplicate signature"
+                                                title="Duplicate"
+                                                className={`${ACTION_BUTTON} hover:text-foreground`}
+                                                disabled={isCreating}
+                                            >
+                                                <Copy className="h-4 w-4" />
+                                            </Button>
+                                            <Button
+                                                variant="ghost"
+                                                size="icon"
                                                 onClick={() => setPendingDeleteId(sig.id)}
                                                 aria-label="Delete signature"
-                                                title="Delete"
-                                                className="hover:text-destructive"
+                                                title={signatures.length === 1 ? "You need at least one signature" : "Delete"}
+                                                className={`${ACTION_BUTTON} hover:text-destructive`}
                                                 disabled={signatures.length === 1}
                                             >
-                                                <Trash2 className="w-4 h-4" />
+                                                <Trash2 className="h-4 w-4" />
                                             </Button>
                                         </div>
                                     </div>

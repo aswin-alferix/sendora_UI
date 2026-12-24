@@ -75,7 +75,7 @@ export const SortableGroupItem = ({
                         autoFocus
                         className="h-8"
                     />
-                    <Button size="sm" onClick={onSaveEdit}>
+                    <Button size="sm" onClick={onSaveEdit} disabled={!editName.trim() || editName.trim() === group.name}>
                         Save
                     </Button>
                     <Button size="sm" variant="outline" onClick={onCancelEdit}>

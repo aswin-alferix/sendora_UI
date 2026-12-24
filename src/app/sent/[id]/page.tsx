@@ -5,16 +5,26 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { AlertCircle, ArrowLeft, Mail, RotateCw } from "lucide-react";
 import { PageHeader } from "@/components/shared/PageHeader";
-import { StatusBadge, type StatusTone } from "@/components/shared/StatusBadge";
+import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { backend } from "@/lib/axios";
 import { resendUrl } from "@/lib/resend";
+import {
+    EMAIL_STATUS,
+    ERROR_TYPE_LABELS,
+    normalizeStatus,
+    statusHint,
+    STATUS_REFRESH_MS,
+    type DeliveryEvent,
+    type RecipientStatus,
+} from "@/lib/email-status";
+import { useAutoRefresh } from "@/hooks/use-auto-refresh";
 
 interface EmailDetail {
     id: string;
-    status: "sent" | "scheduled" | "failed";
+    status: string;
     provider: string;
     fromName?: string;
     fromEmail: string;
@@ -27,14 +37,24 @@ interface EmailDetail {
     createdAt: string;
     sentAt?: string;
     scheduledAt?: string;
+    /** Why it failed / bounced (provider's reason). */
     error?: string;
+    /** Machine-readable kind: hard_bounce, blocked, expired, deferred… */
+    errorType?: string;
+    /** When the status last changed (webhook or sync). */
+    statusUpdatedAt?: string;
+    /** Per-recipient outcome; only when the provider reports per address. */
+    recipients?: RecipientStatus[];
+    /** Delivery timeline from the provider, oldest first. */
+    events?: DeliveryEvent[];
 }
 
-const STATUS: Record<EmailDetail["status"], { label: string; tone: StatusTone }> = {
-    sent: { label: "Sent", tone: "success" },
-    scheduled: { label: "Scheduled", tone: "warning" },
-    failed: { label: "Failed", tone: "destructive" },
-};
+const EVENT_LABELS: Record<DeliveryEvent["type"], string> = {
+    ...Object.fromEntries(Object.entries(EMAIL_STATUS).map(([k, v]) => [k, v.label])),
+    opened: "Opened",
+    clicked: "Link clicked",
+    suppressed: "Suppressed (address on the provider's block list)",
+} as Record<DeliveryEvent["type"], string>;
 
 const PROVIDERS: Record<string, string> = {
     graph: "Microsoft 365",
@@ -55,6 +75,11 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
     );
 }
 
+async function fetchEmail(id: string): Promise<EmailDetail> {
+    const { data } = await backend.get<EmailDetail>(`/api/emails/${encodeURIComponent(id)}`);
+    return data;
+}
+
 export default function SentEmailPage() {
     const params = useParams<{ id: string }>();
     const id = params?.id ?? "";
@@ -67,14 +92,24 @@ export default function SentEmailPage() {
     useEffect(() => {
         if (!id) return;
         let cancelled = false;
-        backend
-            .get<EmailDetail>(`/api/emails/${encodeURIComponent(id)}`)
-            .then(({ data }) => !cancelled && setEmail(data))
+        fetchEmail(id)
+            .then((data) => !cancelled && setEmail(data))
             .catch((err) => !cancelled && setError(err instanceof Error ? err.message : "Couldn't load this email"));
         return () => {
             cancelled = true;
         };
     }, [id]);
+
+    // Bounce / delay reports arrive minutes (or hours) later; there's no push, so re-check quietly.
+    useAutoRefresh(
+        () => {
+            fetchEmail(id).then(setEmail).catch(() => {
+                /* keep what's on screen */
+            });
+        },
+        STATUS_REFRESH_MS,
+        !!id && !error
+    );
 
     const handleResend = async () => {
         setResending(true);
@@ -86,8 +121,31 @@ export default function SentEmailPage() {
         }
     };
 
-    const status = email ? STATUS[email.status] : null;
-    const when = email?.status === "scheduled" ? email.scheduledAt : (email?.sentAt ?? email?.createdAt);
+    const statusKey = normalizeStatus(email?.status);
+    const status = email ? EMAIL_STATUS[statusKey] : null;
+    const failed = status?.group === "failed";
+    const when = statusKey === "scheduled" ? email?.scheduledAt : (email?.sentAt ?? email?.createdAt);
+    // Per-recipient rows are worth showing when there's more than one, or one of them went wrong.
+    const recipients = email?.recipients ?? [];
+    const showRecipients = recipients.length > 1 || recipients.some((r) => EMAIL_STATUS[normalizeStatus(r.status)].group === "failed");
+    // The API only records what came back later, so the first row is the send itself.
+    const isGraph = email?.provider === "graph";
+    const sentAtIso = email?.sentAt ?? (statusKey !== "scheduled" && statusKey !== "failed" ? email?.createdAt : undefined);
+    const apiEvents = email?.events ?? [];
+    const timeline: DeliveryEvent[] =
+        sentAtIso && !apiEvents.some((e) => e.type === "sent")
+            ? [
+                  {
+                      type: "sent",
+                      at: sentAtIso,
+                      detail: isGraph
+                          ? "Accepted by Microsoft 365. It doesn't confirm delivery; a bounce would appear here within a few minutes."
+                          : "Accepted by the mail provider.",
+                  },
+                  ...apiEvents,
+              ]
+            : apiEvents;
+    const errorTypeLabel = email?.errorType ? ERROR_TYPE_LABELS[email.errorType] : undefined;
 
     return (
         <div className="px-4 py-6 md:px-8">
@@ -102,7 +160,7 @@ export default function SentEmailPage() {
                                 Back to Sent
                             </Link>
                         </Button>
-                        {email?.status === "failed" && (
+                        {failed && (
                             <Button className="h-9 rounded-lg" onClick={handleResend} disabled={resending}>
                                 <RotateCw className="h-4 w-4" />
                                 Resend
@@ -143,10 +201,20 @@ export default function SentEmailPage() {
                             <h2 className="text-sm font-semibold">Details</h2>
                             {status && <StatusBadge tone={status.tone}>{status.label}</StatusBadge>}
                         </div>
-                        {email.status === "failed" && email.error && (
-                            <div className="mb-3 flex gap-2 rounded-lg bg-destructive/10 p-3 text-sm text-destructive" role="alert">
+                        {status && status.tone !== "success" && statusKey !== "scheduled" && (
+                            <div
+                                className={
+                                    failed
+                                        ? "mb-3 flex gap-2 rounded-lg bg-destructive/10 p-3 text-sm text-destructive"
+                                        : "mb-3 flex gap-2 rounded-lg bg-warning/10 p-3 text-sm text-warning"
+                                }
+                                role={failed ? "alert" : "status"}
+                            >
                                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                                <span className="break-words">{email.error}</span>
+                                <div className="min-w-0">
+                                    <p className="font-medium">{errorTypeLabel ?? statusHint(statusKey, email.provider)}</p>
+                                    {email.error && <p className="mt-0.5 break-words opacity-90">{email.error}</p>}
+                                </div>
                             </div>
                         )}
                         <dl className="divide-y divide-border">
@@ -154,11 +222,51 @@ export default function SentEmailPage() {
                             <Field label="To">{email.to.join(", ")}</Field>
                             {!!email.cc?.length && <Field label="Cc">{email.cc.join(", ")}</Field>}
                             {!!email.bcc?.length && <Field label="Bcc">{email.bcc.join(", ")}</Field>}
-                            <Field label={email.status === "scheduled" ? "Scheduled" : email.status === "failed" ? "Tried" : "Sent"}>
+                            <Field label={statusKey === "scheduled" ? "Scheduled" : failed ? "Tried" : "Sent"}>
                                 {formatDate(when)}
                             </Field>
+                            {email.statusUpdatedAt && <Field label="Updated">{formatDate(email.statusUpdatedAt)}</Field>}
                             <Field label="Sent with">{PROVIDERS[email.provider] ?? email.provider}</Field>
                         </dl>
+
+                        {showRecipients && (
+                            <div className="mt-4 border-t border-border pt-4">
+                                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Recipients</h3>
+                                <ul className="space-y-2">
+                                    {recipients.map((r) => {
+                                        const meta = EMAIL_STATUS[normalizeStatus(r.status)];
+                                        return (
+                                            <li key={r.email} className="text-sm">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <span className="min-w-0 truncate" title={r.email}>{r.email}</span>
+                                                    <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>
+                                                </div>
+                                                {r.error && <p className="mt-0.5 break-words text-xs text-muted-foreground">{r.error}</p>}
+                                            </li>
+                                        );
+                                    })}
+                                </ul>
+                            </div>
+                        )}
+
+                        {timeline.length > 0 && (
+                            <div className="mt-4 border-t border-border pt-4">
+                                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Delivery timeline</h3>
+                                <ol className="relative space-y-3 border-l border-border pl-4">
+                                    {timeline.map((ev, i) => (
+                                        <li key={`${ev.type}-${ev.at}-${i}`} className="text-sm">
+                                            <span className="absolute -left-[4.5px] mt-1.5 h-2 w-2 rounded-full bg-border" />
+                                            <p className="font-medium text-foreground">
+                                                {EVENT_LABELS[ev.type] ?? ev.type}
+                                                {ev.recipient && <span className="font-normal text-muted-foreground"> · {ev.recipient}</span>}
+                                            </p>
+                                            <p className="text-xs text-muted-foreground">{formatDate(ev.at)}</p>
+                                            {ev.detail && <p className="mt-0.5 break-words text-xs text-muted-foreground">{ev.detail}</p>}
+                                        </li>
+                                    ))}
+                                </ol>
+                            </div>
+                        )}
                     </aside>
                 </div>
             )}

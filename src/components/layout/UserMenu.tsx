@@ -14,7 +14,8 @@ import {
     SunMoon,
 } from "lucide-react";
 import { useTheme } from "next-themes";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { useMicrosoftPhoto } from "@/lib/microsoft-photo";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
     DropdownMenu,
@@ -51,6 +52,8 @@ export function UserMenu() {
     const { theme, setTheme } = useTheme();
     const { user, isLoading, logout } = useAuth();
     const router = useRouter();
+    // Microsoft 365 profile photo (initials until it loads, or if there isn't one).
+    const photo = useMicrosoftPhoto(user);
 
     if (isLoading) {
         return (
@@ -87,6 +90,7 @@ export function UserMenu() {
                     )}
                 >
                     <Avatar className="h-8 w-8">
+                        {photo && <AvatarImage src={photo} alt="" className="object-cover" />}
                         <AvatarFallback className="bg-primary text-primary-foreground text-[11px] font-semibold">
                             {initials}
                         </AvatarFallback>
@@ -109,7 +113,7 @@ export function UserMenu() {
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator className="sm:hidden" />
 
-                <DropdownMenuItem className={itemClass} onSelect={() => router.push("/settings?tab=profile")}>
+                <DropdownMenuItem className={itemClass} onSelect={() => router.push("/settings")}>
                     <CircleUserRound className="h-4 w-4" />
                     My profile
                 </DropdownMenuItem>

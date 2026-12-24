@@ -49,7 +49,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
-import { MAIL_CONFIG_STORAGE_KEY, type MailConfigState } from "@/components/settings/MailProviderConfig";
+import { MAIL_CONFIG_STORAGE_KEY, effectiveProvider, type MailConfigState } from "@/components/settings/MailProviderConfig";
 import { apiErrorMessage } from "@/contexts/AuthContext";
 import {
     AUTO_PLACEHOLDER_KEYS,
@@ -284,7 +284,7 @@ function BulkSendContent() {
                 setSignatureHtml(def?.content ?? "");
                 restoreProgress();
             } catch (err) {
-                console.error("Failed to load bulk send data", err);
+                console.warn("Failed to load bulk send data", err);
                 toast({
                     title: "Couldn't load your data",
                     description: "Check that the server and database are running.",
@@ -485,7 +485,7 @@ function BulkSendContent() {
     if (recipients.length === 0) blockers.push("Pick at least one recipient");
     if (invalidExtras.length) blockers.push(`Fix ${invalidExtras.length} invalid email ${invalidExtras.length === 1 ? "address" : "addresses"}`);
     if (missingCustom.length) blockers.push(`Fill in ${missingCustom.map((k) => `[${k}]`).join(", ")}`);
-    if (!mailConfigured) blockers.push("Set up a mail provider in Settings → Mail");
+    if (!mailConfigured) blockers.push("Set up a mail provider in Settings → Email");
 
     const sentCount = results.filter((r) => r.ok).length;
     const failedResults = results.filter((r) => !r.ok);
@@ -498,7 +498,7 @@ function BulkSendContent() {
         if (!template || !mailConfig || blockers.length) return;
         const list = recipients.map((r) => r.email);
         const base = {
-            provider: mailConfig.provider,
+            provider: effectiveProvider(mailConfig.provider),
             fromName: mailConfig.fromName,
             fromEmail: mailConfig.fromEmail,
             subject: template.subject,
@@ -1164,15 +1164,15 @@ function BulkSendContent() {
                                 <>
                                     Each person gets their own email via{" "}
                                     <span className="font-medium text-foreground">
-                                        {PROVIDER_NAMES[mailConfig!.provider] ?? mailConfig!.provider}
+                                        {PROVIDER_NAMES[effectiveProvider(mailConfig!.provider)] ?? effectiveProvider(mailConfig!.provider)}
                                     </span>
                                     , from {mailConfig!.fromName} &lt;{mailConfig!.fromEmail}&gt;, with [Name] and [Company] filled in.
                                 </>
                             ) : (
                                 <>
                                     No mail provider yet —{" "}
-                                    <Link href="/settings" className="text-primary hover:underline">
-                                        set one up in Settings → Mail
+                                    <Link href="/settings?tab=email" className="text-primary hover:underline">
+                                        set one up in Settings → Email
                                     </Link>
                                     .
                                 </>

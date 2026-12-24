@@ -56,20 +56,47 @@ export function goToLogin() {
 
 type RetriableConfig = InternalAxiosRequestConfig & { _retried?: boolean };
 
+/** Fired on window when the API can't be reached, and when it answers again (for the app-wide banner). */
+export const API_UNREACHABLE_EVENT = "sendora:api-unreachable";
+export const API_REACHABLE_EVENT = "sendora:api-reachable";
+const UNREACHABLE_MESSAGE = "Can't reach the Sendora API. Is it running?";
+
+/**
+ * True when the request never got a real answer from the API: no response at all,
+ * or the Next.js /api proxy's own plain-text 5xx ("Internal Server Error") when the
+ * API is down. The API itself always answers errors with a JSON body.
+ */
+export function isApiUnreachable(error: AxiosError): boolean {
+    if (!error.response) return error.code !== "ERR_CANCELED";
+    const { status, data } = error.response;
+    return status >= 500 && (typeof data === "string" || data == null);
+}
+
+function notify(event: string) {
+    if (typeof window !== "undefined") window.dispatchEvent(new Event(event));
+}
+
 // A 401 refreshes the session once and retries; if the refresh fails, go to login.
 // Other errors get the server's own message, so `err.message` is readable in toasts.
-backend.interceptors.response.use(undefined, async (error: AxiosError) => {
-    const config = error.config as RetriableConfig | undefined;
-    if (error.response?.status === 401 && config && !config._retried) {
-        config._retried = true;
-        const user = await refreshSession();
-        if (user) return backend(config);
-        goToLogin();
+backend.interceptors.response.use(
+    (response) => {
+        notify(API_REACHABLE_EVENT);
+        return response;
+    },
+    async (error: AxiosError) => {
+        const config = error.config as RetriableConfig | undefined;
+        if (error.response?.status === 401 && config && !config._retried) {
+            config._retried = true;
+            const user = await refreshSession();
+            if (user) return backend(config);
+            goToLogin();
+        }
+        if (isApiUnreachable(error)) {
+            error.message = UNREACHABLE_MESSAGE;
+            notify(API_UNREACHABLE_EVENT);
+        } else if (error.response) {
+            error.message = apiErrorMessage(error.response.data, `Request failed (HTTP ${error.response.status})`);
+        }
+        throw error;
     }
-    if (error.response) {
-        error.message = apiErrorMessage(error.response.data, `Request failed (HTTP ${error.response.status})`);
-    } else if (!error.response && error.code !== "ERR_CANCELED") {
-        error.message = "Can't reach the Sendora API. Is it running?";
-    }
-    throw error;
-});
+);

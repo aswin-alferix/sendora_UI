@@ -9,6 +9,7 @@ import { DataTable, type DataTableColumn } from "@/components/shared/data-table/
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { backend } from "@/lib/axios";
+import { EMAIL_STATUS, normalizeStatus } from "@/lib/email-status";
 
 type ActivityType = "sent" | "scheduled" | "failed";
 
@@ -54,14 +55,24 @@ export default function HistoryPage() {
                 const mapped: ActivityItem[] = (data.items ?? []).map(
                     (e: { id: string; status: string; to: string[]; sentAt?: string; scheduledAt?: string; createdAt: string }) => {
                         const at = new Date(e.sentAt ?? e.scheduledAt ?? e.createdAt);
+                        const status = normalizeStatus(e.status);
+                        const group = EMAIL_STATUS[status].group;
                         return {
                             id: e.id,
                             action:
-                                e.status === "sent" ? "Email sent to" : e.status === "scheduled" ? "Email scheduled for" : "Email failed to",
+                                status === "bounced"
+                                    ? "Email bounced for"
+                                    : group === "failed"
+                                      ? "Email failed to"
+                                      : group === "scheduled"
+                                        ? "Email scheduled for"
+                                        : status === "delivered"
+                                          ? "Email delivered to"
+                                          : "Email sent to",
                             target: e.to[0] ?? "",
                             at,
                             when: relativeTime(at),
-                            type: e.status as ActivityType,
+                            type: group,
                         };
                     }
                 );
@@ -70,7 +81,7 @@ export default function HistoryPage() {
                 const status = new URLSearchParams(window.location.search).get("status");
                 if (status && (FILTERS as string[]).includes(status)) setActiveFilter(status as ActivityType);
             } catch (err) {
-                console.error("Failed to load history", err);
+                console.warn("Failed to load history", err);
             } finally {
                 if (!cancelled) setLoading(false);
             }
