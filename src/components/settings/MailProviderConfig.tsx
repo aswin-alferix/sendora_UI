@@ -12,14 +12,16 @@ import {
     Check,
     KeyRound,
     Building2,
+    Link2,
+    Unlink,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
-import { apiErrorMessage } from "@/contexts/AuthContext";
-import { anyStatus, backend } from "@/lib/axios";
+import { apiErrorMessage, useAuth } from "@/contexts/AuthContext";
+import { anyStatus, backend, goToLogin, refreshSession } from "@/lib/axios";
 
 // ─── Types ────────────────────────────────────────────────────────────────
 
@@ -111,7 +113,7 @@ const providers: Array<{
     {
         id: "graph",
         name: "Microsoft 365",
-        description: "Send from your organisation's mailbox",
+        description: "Send from your own Microsoft 365 mailbox",
         icon: Building2,
         accent: "bg-blue-600",
         docsUrl: "",
@@ -130,6 +132,22 @@ export function effectiveProvider(provider: ProviderId | undefined): ProviderId 
 }
 const visibleProviders = providers.filter((p) => ENABLED_PROVIDERS.includes(p.id));
 
+/** Where "Connect mailbox" comes back to (the Email tab of Settings). */
+const CONNECT_RETURN_TO = "/settings?tab=email";
+
+/** Full-page redirect to Microsoft to link the signed-in user's own mailbox. */
+export function connectMailboxUrl(returnTo = CONNECT_RETURN_TO): string {
+    return `/api/auth/microsoft/connect?returnTo=${encodeURIComponent(returnTo)}`;
+}
+
+/** Messages for ?ms_error=… after the Microsoft redirect. */
+const MS_ERRORS: Record<string, string> = {
+    access_denied: "The Microsoft sign-in was cancelled, so your mailbox wasn't connected.",
+    already_linked: "That Microsoft account is already connected to another Sendora user.",
+    not_configured: "Connecting a mailbox isn't set up on the server yet (MS_CLIENT_ID and MS_CLIENT_SECRET).",
+    session_expired: "Your Sendora session expired. Sign in again, then connect your mailbox.",
+};
+
 // ─── Component ────────────────────────────────────────────────────────────
 
 export function MailProviderConfig() {
@@ -146,6 +164,60 @@ export function MailProviderConfig() {
         { ok: true } | { ok: false; message: string } | null
     >(null);
     const { toast } = useToast();
+    const { user, reloadUser } = useAuth();
+    // Microsoft 365 sends from the signed-in user's own mailbox.
+    const mailbox = user?.mailbox;
+    const mailboxReady = !!mailbox?.connected && mailbox.status !== "reconnect_required" && !!mailbox.email;
+    const [disconnecting, setDisconnecting] = useState(false);
+    const [connecting, setConnecting] = useState(false);
+
+    // A full-page redirect can't refresh an expired session itself, so renew it first.
+    const handleConnect = async () => {
+        setConnecting(true);
+        const session = await refreshSession().catch(() => null);
+        if (!session) {
+            setConnecting(false);
+            goToLogin();
+            return;
+        }
+        window.location.assign(connectMailboxUrl());
+    };
+
+    // Back from Microsoft: ?mailbox=connected or ?ms_error=<code>.
+    useEffect(() => {
+        const params = new URLSearchParams(window.location.search);
+        const connected = params.get("mailbox") === "connected";
+        const error = params.get("ms_error");
+        if (!connected && !error) return;
+        if (connected) {
+            void reloadUser();
+            toast({ title: "Mailbox connected", description: "Emails will now be sent from your own mailbox.", variant: "success" });
+        } else if (error) {
+            toast({
+                title: "Couldn't connect your mailbox",
+                description: MS_ERRORS[error] ?? "Something went wrong with the Microsoft sign-in. Try again.",
+                variant: "destructive",
+            });
+        }
+        params.delete("mailbox");
+        params.delete("ms_error");
+        const query = params.toString();
+        window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+    }, [reloadUser, toast]);
+
+    const handleDisconnect = async () => {
+        setDisconnecting(true);
+        try {
+            await backend.delete("/api/auth/microsoft");
+            await reloadUser();
+            setTestResult(null);
+            toast({ title: "Mailbox disconnected", description: "Connect a mailbox again to send with Microsoft 365." });
+        } catch (err) {
+            toast({ title: "Couldn't disconnect", description: err instanceof Error ? err.message : String(err), variant: "destructive" });
+        } finally {
+            setDisconnecting(false);
+        }
+    };
 
     useEffect(() => {
         let cancelled = false;
@@ -208,7 +280,7 @@ export function MailProviderConfig() {
     const validate = (forSave: boolean): string | null => {
         if (forSave && !config.fromName.trim()) return "Sender name is required.";
         if (config.provider === "graph") {
-            if (forSave && !config.fromEmail) return "Click Test Connection first to load your Microsoft 365 mailbox.";
+            if (!mailboxReady) return "Connect your Microsoft 365 mailbox first.";
             return null;
         }
         if (forSave && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(config.fromEmail)) return "Enter a valid sender email.";
@@ -277,7 +349,9 @@ export function MailProviderConfig() {
                 setSavedKeys({ ...NO_KEYS, ...data });
                 setKeyInputs((prev) => ({ ...prev, [activeKeyProvider]: "" }));
             }
-            const snapshot = JSON.stringify(toStoredConfig(config));
+            // Microsoft 365: the sender is always the user's own mailbox.
+            const toSave = config.provider === "graph" ? { ...config, fromEmail: mailbox?.email ?? "" } : config;
+            const snapshot = JSON.stringify(toStoredConfig(toSave));
             localStorage.setItem(MAIL_CONFIG_STORAGE_KEY, snapshot);
             setSavedSnapshot(snapshot);
             toast({
@@ -395,8 +469,8 @@ export function MailProviderConfig() {
                                 <Input
                                     id="fromEmail"
                                     type="email"
-                                    placeholder={config.provider === "graph" ? "Loaded when you test the connection" : "alex@yourcompany.com"}
-                                    value={config.fromEmail}
+                                    placeholder={config.provider === "graph" ? "Connect your mailbox below" : "alex@yourcompany.com"}
+                                    value={config.provider === "graph" ? (mailboxReady ? mailbox!.email! : "") : config.fromEmail}
                                     onChange={(e) => update("fromEmail", e.target.value)}
                                     readOnly={config.provider === "graph"}
                                     className={cn(config.provider === "graph" && "bg-muted/50")}
@@ -411,8 +485,8 @@ export function MailProviderConfig() {
                         )}
                         {config.provider === "graph" && (
                             <p className="text-[11px] text-muted-foreground mt-2">
-                                Microsoft 365 sends from your organisation&apos;s mailbox, so the sender email
-                                can&apos;t be changed here. Your sender name is shown to recipients.
+                                Microsoft 365 sends from your own mailbox (the account you connect below), so the
+                                sender email can&apos;t be changed here.
                             </p>
                         )}
                     </div>
@@ -460,12 +534,43 @@ export function MailProviderConfig() {
                         )}
 
                         {config.provider === "graph" && (
-                            <div className="rounded-md border border-border bg-muted/40 px-4 py-3 text-xs text-muted-foreground space-y-1.5">
-                                <p>
-                                    Microsoft 365 is set up by your administrator, so there&apos;s nothing to enter here.
-                                    Click Test Connection to check it works.
-                                </p>
-                                <p>If the test fails, ask your administrator to check the Microsoft 365 mail setup.</p>
+                            <div className="rounded-md border border-border bg-muted/40 px-4 py-3 text-xs text-muted-foreground space-y-3">
+                                {mailboxReady ? (
+                                    <p className="flex items-center gap-2 text-sm text-foreground">
+                                        <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
+                                        <span>
+                                            Sending from <span className="font-medium">{mailbox!.email}</span>
+                                        </span>
+                                    </p>
+                                ) : mailbox?.status === "reconnect_required" ? (
+                                    <p className="flex items-center gap-2 text-sm text-destructive">
+                                        <AlertCircle className="h-4 w-4 shrink-0" />
+                                        Your Microsoft 365 connection has expired. Reconnect to keep sending.
+                                    </p>
+                                ) : (
+                                    <p>
+                                        Connect your Microsoft 365 mailbox to send. Emails go out from your own address,
+                                        and Sendora can&apos;t send from anyone else&apos;s.
+                                    </p>
+                                )}
+                                <div className="flex flex-wrap gap-2">
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant={mailboxReady ? "outline" : "default"}
+                                        onClick={handleConnect}
+                                        disabled={connecting}
+                                    >
+                                        {connecting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}
+                                        {mailboxReady ? "Use a different account" : mailbox?.connected ? "Reconnect mailbox" : "Connect mailbox"}
+                                    </Button>
+                                    {mailbox?.connected && (
+                                        <Button type="button" size="sm" variant="ghost" onClick={handleDisconnect} disabled={disconnecting}>
+                                            {disconnecting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Unlink className="h-4 w-4" />}
+                                            Disconnect
+                                        </Button>
+                                    )}
+                                </div>
                             </div>
                         )}
                     </div>
