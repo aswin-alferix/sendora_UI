@@ -50,7 +50,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { MAIL_CONFIG_STORAGE_KEY, effectiveProvider, type MailConfigState } from "@/components/settings/MailProviderConfig";
-import { apiErrorMessage } from "@/contexts/AuthContext";
+import { apiErrorMessage, useAuth } from "@/contexts/AuthContext";
 import {
     AUTO_PLACEHOLDER_KEYS,
     extractPlaceholders,
@@ -60,6 +60,7 @@ import {
 } from "@/lib/mail/substitute";
 import { formatBytes, type UploadedFile } from "@/lib/files";
 import { anyStatus, backend } from "@/lib/axios";
+import { mailSendHeaders, mailTokenRejected } from "@/lib/msal/mail-token";
 
 // ─── Types ────────────────────────────────────────────────────────────────
 
@@ -167,6 +168,21 @@ function BulkSendContent() {
         }
     });
     const [loading, setLoading] = useState(true);
+
+    // Who the emails come from. Microsoft 365 always sends from the signed-in
+    // user's own mailbox (their sign-in address); other providers use Settings → Email.
+    const { user } = useAuth();
+    const sendProvider = effectiveProvider(mailConfig?.provider);
+    const mailboxEmail = user?.email ?? "";
+    const senderName = mailConfig?.fromName || user?.name || "";
+    const sender =
+        sendProvider === "graph"
+            ? mailboxEmail
+                ? { name: senderName, email: mailboxEmail }
+                : null
+            : mailConfig?.fromEmail
+              ? { name: senderName, email: mailConfig.fromEmail }
+              : null;
 
     // Which step is open (a template passed in the URL starts on the audience step)
     const [step, setStep] = useState<StepId>(() => (searchParams?.get("template") ? "audience" : "template"));
@@ -466,7 +482,7 @@ function BulkSendContent() {
         const ctx = buildPersonalizationContext({
             recipientEmails: [email],
             contactsByEmail,
-            senderName: mailConfig?.fromName ?? "",
+            senderName: sender?.name ?? "",
             signatureHtml,
             customVariables: filledCustom,
         });
@@ -475,17 +491,23 @@ function BulkSendContent() {
             subject: substitute(template.subject, ctx),
             html: appendSignatureIfMissing(substitute(template.body, ctx), template.body, signatureHtml),
         };
-    }, [template, previewRecipient, contactsByEmail, mailConfig, signatureHtml, filledCustom]);
+    }, [template, previewRecipient, contactsByEmail, sender?.name, signatureHtml, filledCustom]);
 
     // ── Readiness ─────────────────────────────────────────────────────────
-    const mailConfigured = !!(mailConfig?.provider && mailConfig.fromEmail && mailConfig.fromName);
+    const mailConfigured = !!sender;
     const blockers: string[] = [];
     if (!template) blockers.push("Choose a template");
     if (template && !template.body.trim()) blockers.push("The chosen template has no message body");
     if (recipients.length === 0) blockers.push("Pick at least one recipient");
     if (invalidExtras.length) blockers.push(`Fix ${invalidExtras.length} invalid email ${invalidExtras.length === 1 ? "address" : "addresses"}`);
     if (missingCustom.length) blockers.push(`Fill in ${missingCustom.map((k) => `[${k}]`).join(", ")}`);
-    if (!mailConfigured) blockers.push("Set up a mail provider in Settings → Email");
+    if (!mailConfigured) {
+        blockers.push(
+            sendProvider === "graph"
+                ? "Sign in to Sendora with your Microsoft account"
+                : "Set up a mail provider in Settings → Email"
+        );
+    }
 
     const sentCount = results.filter((r) => r.ok).length;
     const failedResults = results.filter((r) => !r.ok);
@@ -495,12 +517,13 @@ function BulkSendContent() {
     // ── Send ──────────────────────────────────────────────────────────────
 
     const handleSend = async () => {
-        if (!template || !mailConfig || blockers.length) return;
+        if (!template || !sender || blockers.length) return;
         const list = recipients.map((r) => r.email);
         const base = {
-            provider: effectiveProvider(mailConfig.provider),
-            fromName: mailConfig.fromName,
-            fromEmail: mailConfig.fromEmail,
+            provider: sendProvider,
+            fromName: sender.name,
+            // Microsoft 365 ignores this and always uses the signed-in user's mailbox.
+            fromEmail: sender.email,
             subject: template.subject,
             html: template.body,
             sendSeparately: true,
@@ -524,8 +547,11 @@ function BulkSendContent() {
             let chunkResults: SendResult[];
             let fatal: string | null = null;
             try {
-                const res = await backend.post("/api/send", { ...base, to: chunk }, anyStatus);
+                // Microsoft 365: a token from the browser's Microsoft sign-in (a pop-up the first time).
+                const headers = sendProvider === "graph" ? await mailSendHeaders(sender.email) : undefined;
+                const res = await backend.post("/api/send", { ...base, to: chunk }, { ...anyStatus, headers });
                 const data = res.data ?? {};
+                if (sendProvider === "graph" && res.status === 409) mailTokenRejected();
                 if (res.status >= 200 && res.status < 300 && res.status !== 207) {
                     chunkResults = chunk.map((email) => ({ email, ok: true }));
                 } else if (Array.isArray(data.failures)) {
@@ -1043,7 +1069,7 @@ function BulkSendContent() {
                                         <div className="px-4 py-3 border-b border-border bg-muted/30 text-xs space-y-1">
                                             <p>
                                                 <span className="text-muted-foreground w-14 inline-block">From</span>
-                                                {mailConfig?.fromName ? `${mailConfig.fromName} <${mailConfig.fromEmail}>` : "—"}
+                                                {sender ? `${sender.name} <${sender.email}>` : "—"}
                                             </p>
                                             <p>
                                                 <span className="text-muted-foreground w-14 inline-block">To</span>
@@ -1164,9 +1190,9 @@ function BulkSendContent() {
                                 <>
                                     Each person gets their own email via{" "}
                                     <span className="font-medium text-foreground">
-                                        {PROVIDER_NAMES[effectiveProvider(mailConfig!.provider)] ?? effectiveProvider(mailConfig!.provider)}
+                                        {PROVIDER_NAMES[sendProvider] ?? sendProvider}
                                     </span>
-                                    , from {mailConfig!.fromName} &lt;{mailConfig!.fromEmail}&gt;, with [Name] and [Company] filled in.
+                                    , from {sender!.name} &lt;{sender!.email}&gt;, with [Name] and [Company] filled in.
                                 </>
                             ) : (
                                 <>
@@ -1257,7 +1283,7 @@ function BulkSendContent() {
                             &ldquo;{template?.name}&rdquo; goes to {recipients.length} recipient
                             {recipients.length === 1 ? "" : "s"}
                             {orgCount > 0 ? ` across ${orgCount} organisation${orgCount === 1 ? "" : "s"}` : ""}, each
-                            as their own personalised copy from {mailConfig?.fromName} &lt;{mailConfig?.fromEmail}&gt;.
+                            as their own personalised copy from {sender?.name} &lt;{sender?.email}&gt;.
                             Sent emails can&apos;t be recalled.
                         </AlertDialogDescription>
                     </AlertDialogHeader>

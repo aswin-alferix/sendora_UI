@@ -33,7 +33,8 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { CreateTemplateDialog } from "@/components/templates/CreateTemplateDialog";
 import { useToast } from "@/hooks/use-toast";
 import type { UploadedFile } from "@/lib/files";
-import { MAIL_CONFIG_STORAGE_KEY, type MailConfigState } from "@/components/settings/MailProviderConfig";
+import { MAIL_CONFIG_STORAGE_KEY, effectiveProvider, type MailConfigState } from "@/components/settings/MailProviderConfig";
+import { useAuth } from "@/contexts/AuthContext";
 import { backend } from "@/lib/axios";
 
 // Wrap [Anything] in chip spans so the preview matches the editor's chip styling
@@ -152,6 +153,12 @@ export default function TemplatesPage() {
             if (stored) setMailConfig(JSON.parse(stored));
         } catch { /* ignore */ }
     }, []);
+    // Microsoft 365 sends from the signed-in user's own mailbox, so the preview shows that address.
+    const { user } = useAuth();
+    const previewFromEmail =
+        effectiveProvider(mailConfig?.provider) === "graph"
+            ? (user?.email ?? "")
+            : (mailConfig?.fromEmail ?? "");
     const { toast } = useToast();
 
 
@@ -464,7 +471,7 @@ export default function TemplatesPage() {
                                                 )}
                                             </p>
                                             <p className="text-[11px] text-muted-foreground leading-tight truncate">
-                                                {mailConfig?.fromEmail ? `<${mailConfig.fromEmail}>` : ""}
+                                                {previewFromEmail ? `<${previewFromEmail}>` : ""}
                                             </p>
                                         </div>
                                         <span className="text-[11px] text-muted-foreground tabular-nums shrink-0">

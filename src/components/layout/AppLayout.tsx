@@ -8,7 +8,7 @@ import { TopBar } from "./TopBar";
 import { ApiStatusBanner } from "./ApiStatusBanner";
 import { useIsMobile } from "@/hooks/useMediaQuery";
 
-const AUTH_ROUTES = ["/login"];
+const AUTH_ROUTES = ["/login", "/msal-redirect"];
 
 export function AppLayout({ children }: { children: React.ReactNode }) {
     const pathname = usePathname();

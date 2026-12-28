@@ -31,10 +31,11 @@ import { SchedulePicker } from "@/components/email/SchedulePicker";
 import { RecipientInput, useHydrated, isRecipientDrag, readRecipientDrag, type RecipientContact } from "@/components/email/RecipientInput";
 import { MAIL_CONFIG_STORAGE_KEY, effectiveProvider, type MailConfigState } from "@/components/settings/MailProviderConfig";
 import { AUTO_PLACEHOLDER_KEYS, extractPlaceholders } from "@/lib/mail/substitute";
-import { apiErrorMessage } from "@/contexts/AuthContext";
+import { apiErrorMessage, useAuth } from "@/contexts/AuthContext";
 import { formatBytes, type UploadedFile } from "@/lib/files";
 import { isValidEmail } from "@/lib/email";
 import { anyStatus, backend } from "@/lib/axios";
+import { mailSendHeaders, mailTokenRejected } from "@/lib/msal/mail-token";
 
 /** The chips already explain bad addresses, so this message is not shown again under the field. */
 const INVALID_ADDRESSES_MSG = "Fix or remove the invalid addresses";
@@ -97,9 +98,12 @@ function readDraft(): typeof EMPTY_FORM | null {
 function readSenderSnapshot(): string {
     try {
         const raw = localStorage.getItem(MAIL_CONFIG_STORAGE_KEY);
-        if (!raw) return "";
-        const c = JSON.parse(raw) as Partial<MailConfigState>;
-        return c.fromEmail ? JSON.stringify({ name: c.fromName ?? "", email: c.fromEmail }) : "";
+        const c = (raw ? JSON.parse(raw) : {}) as Partial<MailConfigState>;
+        return JSON.stringify({
+            provider: effectiveProvider(c.provider),
+            name: c.fromName ?? "",
+            email: c.fromEmail ?? "",
+        });
     } catch {
         return "";
     }
@@ -110,10 +114,22 @@ function subscribeStorage(cb: () => void) {
     return () => window.removeEventListener("storage", cb);
 }
 
-/** Sender name/email saved in Settings → Email (null until set, and during SSR). */
+/**
+ * Who the email is sent from (null until set up, and during SSR). Microsoft 365
+ * always sends from the signed-in user's own mailbox (their sign-in address); other
+ * providers use the sender saved in Settings → Email.
+ */
 function useSender(): { name: string; email: string } | null {
     const snap = useSyncExternalStore(subscribeStorage, readSenderSnapshot, () => "");
-    return useMemo(() => (snap ? (JSON.parse(snap) as { name: string; email: string }) : null), [snap]);
+    const { user } = useAuth();
+    const mailboxEmail = user?.email ?? "";
+    return useMemo(() => {
+        if (!snap) return null;
+        const c = JSON.parse(snap) as { provider: string; name: string; email: string };
+        const name = c.name || user?.name || "";
+        if (c.provider === "graph") return mailboxEmail ? { name, email: mailboxEmail } : null;
+        return c.email ? { name, email: c.email } : null;
+    }, [snap, mailboxEmail, user?.name]);
 }
 
 // ─── Outlook-style field pieces ──────────────────────────────────────────────
@@ -261,16 +277,8 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
     }, []);
 
     const onSubmit = async (data: FormData) => {
-        // Load the saved mail provider config
-        const stored = localStorage.getItem(MAIL_CONFIG_STORAGE_KEY);
-        if (!stored) {
-            toast({
-                title: "Mail provider not configured",
-                description: "Set one up in Settings → Email before sending.",
-                variant: "destructive",
-            });
-            return;
-        }
+        // Load the saved mail provider config (nothing saved yet = Microsoft 365).
+        const stored = localStorage.getItem(MAIL_CONFIG_STORAGE_KEY) ?? "{}";
 
         let config: MailConfigState;
         try {
@@ -284,7 +292,17 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
             return;
         }
 
-        if (!config.fromEmail || !config.fromName) {
+        // Microsoft 365 sends from the signed-in user's own mailbox.
+        if (effectiveProvider(config.provider) === "graph" && !sender) {
+            toast({
+                title: "Sign in first",
+                description: "Sign in to Sendora with your Microsoft account to send from your own mailbox.",
+                variant: "destructive",
+            });
+            return;
+        }
+
+        if (!sender) {
             toast({
                 title: "Sender details missing",
                 description: "Add a sender name and email in Settings → Email.",
@@ -312,8 +330,9 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
 
         const payload: Record<string, unknown> = {
             provider: effectiveProvider(config.provider),
-            fromName: config.fromName,
-            fromEmail: config.fromEmail,
+            fromName: sender.name,
+            // Microsoft 365 ignores this and always uses the signed-in user's mailbox.
+            fromEmail: sender.email,
             to: splitList(data.to) ?? [],
             cc: splitList(data.cc),
             bcc: splitList(data.bcc),
@@ -327,8 +346,11 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
 
         // Provider API keys are saved on the server (Settings → Email); the API adds them.
 
+        const isGraph = payload.provider === "graph";
         try {
-            const res = await backend.post("/api/send", payload, anyStatus);
+            // Microsoft 365: a token from the browser's Microsoft sign-in (may open a pop-up).
+            const headers = isGraph ? await mailSendHeaders(sender.email) : undefined;
+            const res = await backend.post("/api/send", payload, { ...anyStatus, headers });
             const result = res.data ?? {};
 
             // Multi-status (207) means partial success in send-separately mode
@@ -350,6 +372,7 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
             }
 
             if (res.status < 200 || res.status >= 300) {
+                if (isGraph && res.status === 409) mailTokenRejected();
                 toast({
                     title: "Send failed",
                     description: apiErrorMessage(result, `Provider returned HTTP ${res.status}`),

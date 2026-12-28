@@ -18,8 +18,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
-import { apiErrorMessage } from "@/contexts/AuthContext";
+import { apiErrorMessage, useAuth } from "@/contexts/AuthContext";
 import { anyStatus, backend } from "@/lib/axios";
+import { mailSendHeaders, mailTokenRejected } from "@/lib/msal/mail-token";
 
 // ─── Types ────────────────────────────────────────────────────────────────
 
@@ -111,7 +112,7 @@ const providers: Array<{
     {
         id: "graph",
         name: "Microsoft 365",
-        description: "Send from your organisation's mailbox",
+        description: "Send from your own Microsoft 365 mailbox",
         icon: Building2,
         accent: "bg-blue-600",
         docsUrl: "",
@@ -146,6 +147,11 @@ export function MailProviderConfig() {
         { ok: true } | { ok: false; message: string } | null
     >(null);
     const { toast } = useToast();
+    const { user } = useAuth();
+    // Microsoft 365 sends from the signed-in user's own mailbox (their sign-in address).
+    const senderEmail = user?.email ?? "";
+    const mailboxReady = !!senderEmail;
+    console.log(mailboxReady, user)
 
     useEffect(() => {
         let cancelled = false;
@@ -208,7 +214,7 @@ export function MailProviderConfig() {
     const validate = (forSave: boolean): string | null => {
         if (forSave && !config.fromName.trim()) return "Sender name is required.";
         if (config.provider === "graph") {
-            if (forSave && !config.fromEmail) return "Click Test Connection first to load your Microsoft 365 mailbox.";
+            if (!mailboxReady) return "Sign in to Sendora first.";
             return null;
         }
         if (forSave && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(config.fromEmail)) return "Enter a valid sender email.";
@@ -227,6 +233,8 @@ export function MailProviderConfig() {
         setTesting(true);
         setTestResult(null);
         try {
+            // Microsoft 365: a token from the browser's Microsoft sign-in (may open a pop-up).
+            const headers = config.provider === "graph" ? await mailSendHeaders(senderEmail) : undefined;
             const res = await backend.post(
                 "/api/mail/test",
                 {
@@ -234,16 +242,17 @@ export function MailProviderConfig() {
                     // Nothing typed: the server tests the key it has saved.
                     apiKey: (activeKeyProvider && keyInputs[activeKeyProvider].trim()) || undefined,
                 },
-                anyStatus
+                { ...anyStatus, headers }
             );
             const data = res.data;
             if (res.status >= 200 && res.status < 300) {
                 setTestResult({ ok: true });
-                // Microsoft 365 always sends from the organisation's mailbox: show it as the sender.
+                // Microsoft 365 always sends from the user's own mailbox: show it as the sender.
                 if (config.provider === "graph" && typeof data?.senderAddress === "string") {
                     setConfig((prev) => ({ ...prev, fromEmail: data.senderAddress }));
                 }
             } else {
+                if (config.provider === "graph" && res.status === 409) mailTokenRejected();
                 setTestResult({
                     ok: false,
                     message: apiErrorMessage(data, `${activeProvider.name} returned ${res.status}`),
@@ -277,7 +286,9 @@ export function MailProviderConfig() {
                 setSavedKeys({ ...NO_KEYS, ...data });
                 setKeyInputs((prev) => ({ ...prev, [activeKeyProvider]: "" }));
             }
-            const snapshot = JSON.stringify(toStoredConfig(config));
+            // Microsoft 365: the sender is always the user's own mailbox.
+            const toSave = config.provider === "graph" ? { ...config, fromEmail: senderEmail } : config;
+            const snapshot = JSON.stringify(toStoredConfig(toSave));
             localStorage.setItem(MAIL_CONFIG_STORAGE_KEY, snapshot);
             setSavedSnapshot(snapshot);
             toast({
@@ -395,8 +406,8 @@ export function MailProviderConfig() {
                                 <Input
                                     id="fromEmail"
                                     type="email"
-                                    placeholder={config.provider === "graph" ? "Loaded when you test the connection" : "alex@yourcompany.com"}
-                                    value={config.fromEmail}
+                                    placeholder="alex@yourcompany.com"
+                                    value={config.provider === "graph" ? senderEmail : config.fromEmail}
                                     onChange={(e) => update("fromEmail", e.target.value)}
                                     readOnly={config.provider === "graph"}
                                     className={cn(config.provider === "graph" && "bg-muted/50")}
@@ -411,8 +422,8 @@ export function MailProviderConfig() {
                         )}
                         {config.provider === "graph" && (
                             <p className="text-[11px] text-muted-foreground mt-2">
-                                Microsoft 365 sends from your organisation&apos;s mailbox, so the sender email
-                                can&apos;t be changed here. Your sender name is shown to recipients.
+                                Microsoft 365 sends from your own mailbox (the Microsoft account you sign in with), so
+                                the sender email can&apos;t be changed here.
                             </p>
                         )}
                     </div>
@@ -460,12 +471,18 @@ export function MailProviderConfig() {
                         )}
 
                         {config.provider === "graph" && (
-                            <div className="rounded-md border border-border bg-muted/40 px-4 py-3 text-xs text-muted-foreground space-y-1.5">
-                                <p>
-                                    Microsoft 365 is set up by your administrator, so there&apos;s nothing to enter here.
-                                    Click Test Connection to check it works.
+                            <div className="rounded-md border border-border bg-muted/40 px-4 py-3 text-xs text-muted-foreground space-y-3">
+                                <p className="flex items-center gap-2 text-sm text-foreground">
+                                    <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
+                                    <span>
+                                        Sending from <span className="font-medium">{senderEmail}</span>
+                                    </span>
                                 </p>
-                                <p>If the test fails, ask your administrator to check the Microsoft 365 mail setup.</p>
+                                <p>
+                                    No setup needed: Sendora uses your Microsoft sign-in. The first time you send (or
+                                    click Test Connection), Microsoft asks in a pop-up for permission to send email as
+                                    you. Sendora can&apos;t send from anyone else&apos;s mailbox.
+                                </p>
                             </div>
                         )}
                     </div>
