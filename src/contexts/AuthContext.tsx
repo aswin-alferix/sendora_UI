@@ -8,7 +8,7 @@ export { apiErrorMessage };
 
 /**
  * Real sign-in against the NestJS API (sendors_API), called directly at
- * NEXT_PUBLIC_BACKEND_URL with axios (src/lib/axios.ts).
+ * NEXT_BACKEND_URL with axios (src/lib/axios.ts).
  *
  * The API keeps the session in httpOnly cookies (sendora_at = 15-minute access
  * token, sendora_rt = refresh token), so nothing secret is stored in the
@@ -73,7 +73,7 @@ async function loadMsal() {
     const msal = await import("@/lib/msal/config");
     if (!msal.isMsalConfigured) {
         throw new Error(
-            "Microsoft sign-in isn't set up in this app yet (NEXT_PUBLIC_MSAL_CLIENT_ID). Use your email and password for now."
+            "Microsoft sign-in isn't set up in this app yet (NEXT_MSAL_CLIENT_ID). Use your email and password for now."
         );
     }
     await msal.msalInstance.initialize();

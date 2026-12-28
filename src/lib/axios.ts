@@ -9,7 +9,7 @@ export function apiErrorMessage(data: unknown, fallback: string): string {
     return fallback;
 }
 
-const baseURL = (process.env.NEXT_PUBLIC_BACKEND_URL ?? "").replace(/\/$/, "");
+const baseURL = (process.env.NEXT_BACKEND_URL ?? "").replace(/\/$/, "");
 
 /**
  * Auth calls (login, refresh, me, logout). Same backend and cookies, but no
@@ -17,7 +17,7 @@ const baseURL = (process.env.NEXT_PUBLIC_BACKEND_URL ?? "").replace(/\/$/, "");
  */
 export const authClient = axios.create({ baseURL, withCredentials: true });
 
-/** Every other API call. Calls NEXT_PUBLIC_BACKEND_URL directly with the session cookies. */
+/** Every other API call. Calls NEXT_BACKEND_URL directly with the session cookies. */
 export const backend = axios.create({ baseURL, withCredentials: true });
 
 /**
