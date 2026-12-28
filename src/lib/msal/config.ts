@@ -12,13 +12,16 @@ import { Configuration, PublicClientApplication, LogLevel } from "@azure/msal-br
  *   4. Add these to .env.local:
  *        NEXT_PUBLIC_MSAL_CLIENT_ID=<your client id>
  *        NEXT_PUBLIC_MSAL_TENANT_ID=<your tenant id, or "common" for any account>
+ *      (NEXT_MSAL_CLIENT_ID / NEXT_MSAL_TENANT_ID also work: next.config.ts passes them on.)
+ *      This code runs in the browser, and Next.js only exposes variables that start
+ *      with NEXT_PUBLIC_ there, so read them by those names here.
  *
  * Use "common" tenant to allow personal + any-org Microsoft accounts.
  * Use a specific tenant ID to lock to one organization.
  */
 
 const clientId = process.env.NEXT_PUBLIC_MSAL_CLIENT_ID ?? "";
-const tenantId = process.env.NEXT_PUBLIC_MSAL_TENANT_ID ?? "common";
+const tenantId = process.env.NEXT_PUBLIC_MSAL_TENANT_ID || "common";
 
 export const isMsalConfigured = !!clientId;
 
