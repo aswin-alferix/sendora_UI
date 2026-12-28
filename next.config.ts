@@ -4,6 +4,13 @@ import type { NextConfig } from "next";
 const backendUrl = (process.env.BACKEND_URL ?? process.env.NEXT_BACKEND_URL ?? "http://localhost:8080").replace(/\/$/, "");
 console.log(backendUrl)
 const nextConfig: NextConfig = {
+  // Microsoft sign-in runs in the browser, which only sees NEXT_PUBLIC_* variables.
+  // Accept either name in .env (NEXT_PUBLIC_MSAL_* or NEXT_MSAL_*) and pass it on.
+  env: {
+    NEXT_PUBLIC_MSAL_CLIENT_ID: process.env.NEXT_PUBLIC_MSAL_CLIENT_ID || process.env.NEXT_MSAL_CLIENT_ID || "",
+    NEXT_PUBLIC_MSAL_TENANT_ID: process.env.NEXT_PUBLIC_MSAL_TENANT_ID || process.env.NEXT_MSAL_TENANT_ID || "",
+    NEXT_PUBLIC_MSAL_REDIRECT_URI: process.env.NEXT_PUBLIC_MSAL_REDIRECT_URI || process.env.NEXT_MSAL_REDIRECT_URI || "",
+  },
   async rewrites() {
     return {
       // Every /api/* request goes to the NestJS API (sendors_API) on the same

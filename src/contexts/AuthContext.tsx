@@ -73,7 +73,7 @@ async function loadMsal() {
     const msal = await import("@/lib/msal/config");
     if (!msal.isMsalConfigured) {
         throw new Error(
-            "Microsoft sign-in isn't set up in this app yet (NEXT_MSAL_CLIENT_ID). Use your email and password for now."
+            "Microsoft sign-in isn't set up in this app yet (NEXT_PUBLIC_MSAL_CLIENT_ID). Use your email and password for now."
         );
     }
     await msal.msalInstance.initialize();

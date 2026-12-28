@@ -38,7 +38,7 @@ function pickAccount(msal: PublicClientApplication, email?: string): AccountInfo
 async function loadMsal() {
     const msal = await import("@/lib/msal/config");
     if (!msal.isMsalConfigured) {
-        throw new Error("Microsoft 365 sign-in isn't set up in this app (NEXT_MSAL_CLIENT_ID).");
+        throw new Error("Microsoft 365 sign-in isn't set up in this app (NEXT_PUBLIC_MSAL_CLIENT_ID).");
     }
     await msal.msalInstance.initialize();
     return msal.msalInstance;
