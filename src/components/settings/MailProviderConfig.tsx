@@ -144,7 +144,7 @@ export function connectMailboxUrl(returnTo = CONNECT_RETURN_TO): string {
 const MS_ERRORS: Record<string, string> = {
     access_denied: "The Microsoft sign-in was cancelled, so your mailbox wasn't connected.",
     already_linked: "That Microsoft account is already connected to another Sendora user.",
-    not_configured: "Connecting a mailbox isn't set up on the server yet (MS_CLIENT_ID and MS_CLIENT_SECRET).",
+    not_configured: "Connecting a mailbox isn't set up on the server yet (AZURE_AD_CLIENT_ID and AZURE_AD_CLIENT_SECRET in sendors_API/.env).",
     session_expired: "Your Sendora session expired. Sign in again, then connect your mailbox.",
 };
 
@@ -170,6 +170,7 @@ export function MailProviderConfig() {
     const mailboxReady = !!mailbox?.connected && mailbox.status !== "reconnect_required" && !!mailbox.email;
     const [disconnecting, setDisconnecting] = useState(false);
     const [connecting, setConnecting] = useState(false);
+    console.log(mailboxReady, user)
 
     // A full-page redirect can't refresh an expired session itself, so renew it first.
     const handleConnect = async () => {
