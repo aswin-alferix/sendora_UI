@@ -60,6 +60,7 @@ import {
 } from "@/lib/mail/substitute";
 import { formatBytes, type UploadedFile } from "@/lib/files";
 import { anyStatus, backend } from "@/lib/axios";
+import { mailSendHeaders, mailTokenRejected } from "@/lib/msal/mail-token";
 
 // ─── Types ────────────────────────────────────────────────────────────────
 
@@ -169,11 +170,10 @@ function BulkSendContent() {
     const [loading, setLoading] = useState(true);
 
     // Who the emails come from. Microsoft 365 always sends from the signed-in
-    // user's own connected mailbox; other providers use Settings → Email.
+    // user's own mailbox (their sign-in address); other providers use Settings → Email.
     const { user } = useAuth();
     const sendProvider = effectiveProvider(mailConfig?.provider);
-    const mailbox = user?.mailbox;
-    const mailboxEmail = mailbox?.connected && mailbox.status !== "reconnect_required" ? (mailbox.email ?? "") : "";
+    const mailboxEmail = user?.email ?? "";
     const senderName = mailConfig?.fromName || user?.name || "";
     const sender =
         sendProvider === "graph"
@@ -504,7 +504,7 @@ function BulkSendContent() {
     if (!mailConfigured) {
         blockers.push(
             sendProvider === "graph"
-                ? "Connect your Microsoft 365 mailbox in Settings → Email"
+                ? "Sign in to Sendora with your Microsoft account"
                 : "Set up a mail provider in Settings → Email"
         );
     }
@@ -547,8 +547,11 @@ function BulkSendContent() {
             let chunkResults: SendResult[];
             let fatal: string | null = null;
             try {
-                const res = await backend.post("/api/send", { ...base, to: chunk }, anyStatus);
+                // Microsoft 365: a token from the browser's Microsoft sign-in (a pop-up the first time).
+                const headers = sendProvider === "graph" ? await mailSendHeaders(sender.email) : undefined;
+                const res = await backend.post("/api/send", { ...base, to: chunk }, { ...anyStatus, headers });
                 const data = res.data ?? {};
+                if (sendProvider === "graph" && res.status === 409) mailTokenRejected();
                 if (res.status >= 200 && res.status < 300 && res.status !== 207) {
                     chunkResults = chunk.map((email) => ({ email, ok: true }));
                 } else if (Array.isArray(data.failures)) {
@@ -1193,9 +1196,9 @@ function BulkSendContent() {
                                 </>
                             ) : (
                                 <>
-                                    {sendProvider === "graph" ? "Your mailbox isn't connected yet —" : "No mail provider yet —"}{" "}
+                                    No mail provider yet —{" "}
                                     <Link href="/settings?tab=email" className="text-primary hover:underline">
-                                        {sendProvider === "graph" ? "connect it in Settings → Email" : "set one up in Settings → Email"}
+                                        set one up in Settings → Email
                                     </Link>
                                     .
                                 </>

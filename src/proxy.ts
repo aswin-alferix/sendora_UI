@@ -5,6 +5,8 @@ const PUBLIC_PATHS = ["/login"];
 
 export function proxy(request: NextRequest) {
     const { pathname } = request.nextUrl;
+    // Microsoft pop-up/silent sign-in returns here, signed in or not.
+    if (pathname.startsWith("/msal-redirect")) return NextResponse.next();
     const isPublic = PUBLIC_PATHS.some((p) => pathname.startsWith(p));
     // Set by the API alongside its httpOnly session cookies. Only a hint for
     // redirects; every /api call is still checked by the API itself.

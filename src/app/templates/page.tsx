@@ -157,9 +157,7 @@ export default function TemplatesPage() {
     const { user } = useAuth();
     const previewFromEmail =
         effectiveProvider(mailConfig?.provider) === "graph"
-            ? user?.mailbox?.connected
-                ? (user.mailbox.email ?? "")
-                : ""
+            ? (user?.email ?? "")
             : (mailConfig?.fromEmail ?? "");
     const { toast } = useToast();
 

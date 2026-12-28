@@ -35,6 +35,7 @@ import { apiErrorMessage, useAuth } from "@/contexts/AuthContext";
 import { formatBytes, type UploadedFile } from "@/lib/files";
 import { isValidEmail } from "@/lib/email";
 import { anyStatus, backend } from "@/lib/axios";
+import { mailSendHeaders, mailTokenRejected } from "@/lib/msal/mail-token";
 
 /** The chips already explain bad addresses, so this message is not shown again under the field. */
 const INVALID_ADDRESSES_MSG = "Fix or remove the invalid addresses";
@@ -115,15 +116,13 @@ function subscribeStorage(cb: () => void) {
 
 /**
  * Who the email is sent from (null until set up, and during SSR). Microsoft 365
- * always sends from the signed-in user's own connected mailbox; other
+ * always sends from the signed-in user's own mailbox (their sign-in address); other
  * providers use the sender saved in Settings → Email.
  */
 function useSender(): { name: string; email: string } | null {
     const snap = useSyncExternalStore(subscribeStorage, readSenderSnapshot, () => "");
     const { user } = useAuth();
-    const mailbox = user?.mailbox;
-    const mailboxEmail =
-        mailbox?.connected && mailbox.status !== "reconnect_required" ? (mailbox.email ?? "") : "";
+    const mailboxEmail = user?.email ?? "";
     return useMemo(() => {
         if (!snap) return null;
         const c = JSON.parse(snap) as { provider: string; name: string; email: string };
@@ -293,11 +292,11 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
             return;
         }
 
-        // Microsoft 365 sends from the signed-in user's own mailbox; it must be connected.
+        // Microsoft 365 sends from the signed-in user's own mailbox.
         if (effectiveProvider(config.provider) === "graph" && !sender) {
             toast({
-                title: "Connect your mailbox",
-                description: "Connect your Microsoft 365 mailbox in Settings → Email. Emails are sent from your own address.",
+                title: "Sign in first",
+                description: "Sign in to Sendora with your Microsoft account to send from your own mailbox.",
                 variant: "destructive",
             });
             return;
@@ -347,8 +346,11 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
 
         // Provider API keys are saved on the server (Settings → Email); the API adds them.
 
+        const isGraph = payload.provider === "graph";
         try {
-            const res = await backend.post("/api/send", payload, anyStatus);
+            // Microsoft 365: a token from the browser's Microsoft sign-in (may open a pop-up).
+            const headers = isGraph ? await mailSendHeaders(sender.email) : undefined;
+            const res = await backend.post("/api/send", payload, { ...anyStatus, headers });
             const result = res.data ?? {};
 
             // Multi-status (207) means partial success in send-separately mode
@@ -370,6 +372,7 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
             }
 
             if (res.status < 200 || res.status >= 300) {
+                if (isGraph && res.status === 409) mailTokenRejected();
                 toast({
                     title: "Send failed",
                     description: apiErrorMessage(result, `Provider returned HTTP ${res.status}`),
@@ -539,7 +542,7 @@ export function ComposeForm({ onSend, initialTo = "", initialSubject, initialBod
                         </span>
                     ) : (
                         <Link href="/settings?tab=email" className="truncate text-primary hover:underline">
-                            Connect your mailbox in Settings
+                            Set up a sender in Settings
                         </Link>
                     )}
                 </div>
